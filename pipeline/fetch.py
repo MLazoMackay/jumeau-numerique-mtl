@@ -5,7 +5,9 @@
   ov/<type>.parquet   Overture Maps, emprise du projet (ODbL)
   gtfs/<agence>.zip   horaires publiés
   api/<table>.parquet inventaires de la Ville par l'API publique de données ouvertes (CC-BY 4.0)
-  ville/              fichiers que la Ville ne sert qu'au navigateur, déposés dans la release « data » du dépôt
+  ville/              voirie et maquettes 3D de la Ville (CC-BY 4.0). Le portail ne sert ces fichiers qu'au navigateur :
+                      les télécharger à la main dans $MTL_WORK/ville, ou définir MTL_DEPOT_SOURCES=proprietaire/depot
+                      pour les prendre dans la release « data » d'un dépôt à soi
 """
 import csv
 import io
@@ -125,7 +127,12 @@ def api():
 def voirie():
     d = WORK / "ville"
     d.mkdir(exist_ok=True)
-    subprocess.run(["gh", "release", "download", "data", "--dir", str(d), "--skip-existing"], check=True)
+    depot = os.environ.get("MTL_DEPOT_SOURCES")
+    if not depot:
+        if not list(d.glob("*.zip")):
+            sys.exit(f"Déposer les zips de la Ville dans {d}, ou définir MTL_DEPOT_SOURCES (voir l'en-tête de ce fichier).")
+        return
+    subprocess.run(["gh", "release", "download", "data", "--repo", depot, "--dir", str(d), "--skip-existing"], check=True)
 
 
 if __name__ == "__main__":
