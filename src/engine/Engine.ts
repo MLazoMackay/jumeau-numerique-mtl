@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { useApp, type ViewState } from '../state/store'
 import { CameraRig, type CameraState } from './CameraRig'
 import { Lighting, shared } from './lighting/Lighting'
+import { Sky } from './lighting/Sky'
 import { Terrain } from './terrain'
 import { TileLoader } from './tiles/loader'
 import type { Frame, Layer } from './types'
@@ -51,7 +52,7 @@ export class Engine {
     this.renderer.info.autoReset = false
     this.lighting = new Lighting(this.scene, this.renderer)
     this.rig = new CameraRig(canvas, this.terrain.at)
-    this.scene.background = new THREE.Color()
+    this.scene.add(new Sky())
     this.ro = new ResizeObserver(() => this.resize())
     this.ro.observe(el)
     let clock = useApp.getState().clock
@@ -115,7 +116,7 @@ export class Engine {
   }
 
   private applyQuality() {
-    const q = this.view.quality === 'auto' ? 'elevee' : this.view.quality
+    const q = this.view.quality === 'auto' ? this.autoQuality : this.view.quality
     if (q !== this.quality) {
       this.quality = q
       this.lighting.sun.shadow.mapSize.setScalar(QUALITY[q].shadowMap)
@@ -124,6 +125,20 @@ export class Engine {
       this.resize()
     }
     this.detail = this.view.detail === 'auto' ? QUALITY[q].detail : this.view.detail
+  }
+
+  private autoQuality: keyof typeof QUALITY = 'elevee'
+  private slow = 0
+  /** Mode auto : baisse d'un cran après 2 s sous 42 images/s, remonte après 20 s au-dessus de 57. */
+  private adapt(dt: number) {
+    if (this.view.quality !== 'auto' || document.hidden || this.pending() > 20) return
+    this.slow = this.fps < 42 ? Math.max(0, this.slow) + dt : this.fps > 57 ? Math.min(0, this.slow) - dt : 0
+    const order = ['basse', 'moyenne', 'elevee'] as const
+    const i = order.indexOf(this.autoQuality)
+    const next = this.slow > 2 ? i - 1 : this.slow < -20 ? i + 1 : i
+    if (next === i) return
+    this.slow = 0
+    this.autoQuality = order[Math.min(2, Math.max(0, next))]
   }
 
   private tick = (now: number) => {
@@ -139,6 +154,7 @@ export class Engine {
     if (st.clock.live) this.simTime = Date.now()
     else if (st.clock.playing) this.simTime += real * st.clock.speed
     this.budget = this.pending() > 60 ? 6 : 3
+    this.adapt(dt)
     this.applyQuality()
     const cam = this.rig.camera
     if (cam.fov !== this.view.fov) cam.fov = this.view.fov
@@ -146,7 +162,6 @@ export class Engine {
     this.frustum.setFromProjectionMatrix(this.m.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse))
     this.lighting.update(this.view, this.simTime, dt, this.rig.now.distance, this.view.shadows ? 1 : 0)
     shared.uTime.value = now / 1000
-    ;(this.scene.background as THREE.Color).copy(this.lighting.current.c.horizon)
     const f: Frame = { dt, simTime: this.simTime, camera: cam, distance: this.rig.now.distance, engine: this }
     for (const l of this.layers) l.update?.(f)
     this.loader.pump()
