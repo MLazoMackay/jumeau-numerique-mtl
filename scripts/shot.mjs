@@ -31,6 +31,7 @@ const info = await p.evaluate(() => { const e = window.__mtl; const i = e?.rende
 if (!a.includes('--ui')) await p.addStyleTag({ content: '[data-ui]{display:none!important}' })
 await p.screenshot({ path: out, timeout: 120000 })
 console.log(JSON.stringify({ out, secondes: (Date.now() - t0) / 1000, ...info }))
+if (a.includes('--ui')) console.log('INTERFACE : maquette validée par l\'utilisateur le 29 déc. 2026, à suivre (disposition, jetons, recherche en haut bien visible) : docs/maquette/LISEZMOI.md, jour-vue.jpg, soir-transport.jpg')
 if (logs.size) console.log('console:\n' + [...logs].slice(0, 12).join('\n'))
 await b.close()
 await server?.close()
