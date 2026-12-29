@@ -1,0 +1,174 @@
+import * as THREE from 'three'
+import { useApp, type ViewState } from '../state/store'
+import { CameraRig, type CameraState } from './CameraRig'
+import { Lighting, shared } from './lighting/Lighting'
+import { Terrain } from './terrain'
+import { TileLoader } from './tiles/loader'
+import type { Frame, Layer } from './types'
+
+/** Profils de qualité. `detail` multiplie toutes les distances de niveau de détail. */
+export const QUALITY = {
+  elevee: { pixelRatio: 2, shadowMap: 4096, detail: 1.25 },
+  moyenne: { pixelRatio: 1.25, shadowMap: 2048, detail: 0.9 },
+  basse: { pixelRatio: 1, shadowMap: 1024, detail: 0.6 },
+} as const
+
+export class Engine {
+  readonly renderer: THREE.WebGLRenderer
+  readonly scene = new THREE.Scene()
+  readonly rig: CameraRig
+  readonly lighting: Lighting
+  readonly terrain = new Terrain()
+  readonly loader = new TileLoader()
+  readonly frustum = new THREE.Frustum()
+  readonly layers: Layer[] = []
+  readonly dataUrl = './data'
+  /** multiplicateur courant de niveau de détail, lu par les couches */
+  detail = 1
+  /** heure simulée en ms epoch */
+  simTime = Date.now()
+  view: ViewState = useApp.getState().view
+  private budget = 0
+  private last = 0
+  private publishAt = 0
+  private fps = 60
+  private raf = 0
+  private quality: keyof typeof QUALITY = 'elevee'
+  private unsub: () => void
+  private ro: ResizeObserver
+  private m = new THREE.Matrix4()
+
+  constructor(readonly el: HTMLElement) {
+    const canvas = document.createElement('canvas')
+    canvas.tabIndex = 0
+    canvas.className = 'carte'
+    canvas.setAttribute('aria-label', 'Carte 3D de Montréal. Flèches pour se déplacer, plus et moins pour zoomer, Maj et flèches pour tourner.')
+    el.append(canvas)
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', stencil: false })
+    this.renderer.shadowMap.enabled = true
+    this.renderer.shadowMap.type = THREE.PCFShadowMap
+    this.renderer.toneMapping = THREE.NoToneMapping
+    this.renderer.info.autoReset = false
+    this.lighting = new Lighting(this.scene, this.renderer)
+    this.rig = new CameraRig(canvas, this.terrain.at)
+    this.scene.background = new THREE.Color()
+    this.ro = new ResizeObserver(() => this.resize())
+    this.ro.observe(el)
+    let clock = useApp.getState().clock
+    this.unsub = useApp.subscribe((s) => {
+      this.view = s.view
+      // Un saut dans le temps vient de l'interface : `now` change sans que le moteur l'ait publié
+      if (s.clock !== clock && s.clock.now !== clock.now && s.clock.now !== this.published) this.simTime = s.clock.now
+      clock = s.clock
+    })
+    this.resize()
+  }
+  private published = 0
+  /** vrai quand toutes les couches ont lu leur manifeste */
+  ready = false
+
+  add(layer: Layer) {
+    this.layers.push(layer)
+    this.scene.add(layer.object)
+    return layer
+  }
+  get<T extends Layer>(id: string) {
+    return this.layers.find((l) => l.id === id) as T | undefined
+  }
+
+  async start() {
+    await this.terrain.load(this.dataUrl).catch((e) => console.warn('Relief indisponible', e))
+    this.rig.snapGround()
+    this.last = performance.now()
+    this.raf = requestAnimationFrame(this.tick)
+    await Promise.all(this.layers.map(async (l) => l.init?.(this)))
+    this.ready = true
+    useApp.getState().setLive({ ready: true })
+  }
+
+  /** Téléchargements et constructions en attente, toutes couches confondues. */
+  pending() {
+    return this.loader.pending + this.layers.reduce((n, l) => n + (l.pending?.() ?? 0), 0)
+  }
+  /** Budget de construction de tuiles : ~3 ms par image, partagé entre les couches. */
+  takeBuildBudget() {
+    return this.budget > 0
+  }
+  spendBuildBudget(ms: number) {
+    this.budget -= Math.max(0.2, ms)
+  }
+
+  private resize() {
+    const w = Math.max(1, this.el.clientWidth)
+    const h = Math.max(1, this.el.clientHeight)
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, QUALITY[this.quality].pixelRatio))
+    this.renderer.setSize(w, h)
+    this.rig.camera.aspect = w / h
+    this.rig.camera.updateProjectionMatrix()
+  }
+
+  private applyQuality() {
+    const q = this.view.quality === 'auto' ? 'elevee' : this.view.quality
+    if (q !== this.quality) {
+      this.quality = q
+      this.lighting.sun.shadow.mapSize.setScalar(QUALITY[q].shadowMap)
+      this.lighting.sun.shadow.map?.dispose()
+      this.lighting.sun.shadow.map = null
+      this.resize()
+    }
+    this.detail = this.view.detail === 'auto' ? QUALITY[q].detail : this.view.detail
+  }
+
+  private tick = (now: number) => {
+    this.raf = requestAnimationFrame(this.tick)
+    this.frame(now)
+  }
+
+  frame(now = performance.now()) {
+    const real = Math.max(0, now - this.last)
+    this.last = now
+    const dt = Math.min(0.1, real / 1000)
+    const st = useApp.getState()
+    if (st.clock.live) this.simTime = Date.now()
+    else if (st.clock.playing) this.simTime += real * st.clock.speed
+    this.budget = this.pending() > 60 ? 6 : 3
+    this.applyQuality()
+    const cam = this.rig.camera
+    if (cam.fov !== this.view.fov) cam.fov = this.view.fov
+    this.rig.update(dt)
+    this.frustum.setFromProjectionMatrix(this.m.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse))
+    this.lighting.update(this.view, this.simTime, dt, this.rig.now.distance, this.view.shadows ? 1 : 0)
+    shared.uTime.value = now / 1000
+    ;(this.scene.background as THREE.Color).copy(this.lighting.current.c.horizon)
+    const f: Frame = { dt, simTime: this.simTime, camera: cam, distance: this.rig.now.distance, engine: this }
+    for (const l of this.layers) l.update?.(f)
+    this.loader.pump()
+    this.renderer.info.reset()
+    this.renderer.render(this.scene, cam)
+    if (real > 0) this.fps += (1000 / real - this.fps) * 0.05
+    if (now > this.publishAt) {
+      this.publishAt = now + 250
+      const { heading, pitch, distance } = this.rig.now
+      this.published = this.simTime
+      useApp.setState((s) => ({
+        clock: { ...s.clock, now: this.simTime },
+        live: { ...s.live, heading: ((heading % 360) + 360) % 360, pitch, distance, fps: Math.round(this.fps), loading: this.pending(), dark: this.lighting.dark },
+      }))
+    }
+  }
+
+  flyTo(s: Partial<CameraState>, seconds?: number) {
+    this.rig.flyTo(s, seconds)
+  }
+
+  dispose() {
+    cancelAnimationFrame(this.raf)
+    this.unsub()
+    this.ro.disconnect()
+    this.rig.dispose()
+    this.loader.dispose()
+    this.layers.forEach((l) => l.dispose?.())
+    this.renderer.dispose()
+    this.renderer.domElement.remove()
+  }
+}

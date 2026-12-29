@@ -1,0 +1,13 @@
+{
+  "_comment": "Source unique des classes de matériaux. Lue par le pipeline Python et par le moteur TypeScript. Ne jamais renuméroter : ajouter à la fin.",
+  "ground": {
+    "ground": 0, "block": 1, "commercial": 2, "park": 3, "wood": 4, "grass": 5, "water": 6,
+    "motorway": 7, "arterial": 8, "street": 9, "service": 10, "sidewalk": 11, "path": 12, "cycleway": 13,
+    "rail": 14, "plaza": 15, "sand": 16, "pitch": 17, "industrial": 18, "runway": 19, "marking": 20,
+    "structure": 21, "context": 22, "cemetery": 23, "wetland": 24, "parking": 25
+  },
+  "building": {
+    "residential": 0, "commercial": 1, "civic": 2, "industrial": 3, "religious": 4, "landmark": 5, "context": 6
+  },
+  "tree": { "deciduous": 0, "conifer": 1, "columnar": 2 }
+}
