@@ -53,6 +53,8 @@ elle lit les uniformes `shared` pour suivre les ambiances (jour, aube, coucher, 
 ## Contrat d'une couche
 
 `src/engine/types.ts` : `Layer { id, object, init?, update?, pending?, dispose? }`, enregistrée dans `src/engine/layers/index.ts`.
+Clic : une couche peut offrir `pick()` ; le moteur garde le résultat le plus proche et le publie dans `live.selection`.
+Transport : `src/engine/transit/types.ts` sépare l'horaire compilé (`TimetableApi`) du rendu 3D. Étiquettes : `src/engine/layers/labels/types.ts`.
 Règles : matériaux partagés, aucune allocation par image, respect de `engine.view` et `engine.detail`, ombres portées seulement si utiles.
 
 ## Budget (carte graphique dédiée, 1080p à 1440p, 60 images/s)
@@ -69,6 +71,7 @@ Les horaires sont en heure de Montréal (America/Toronto), avec les départs apr
 
 - `npm run dev`, `npm run typecheck`, `npm test`.
 - Capture : `node scripts/shot.mjs sortie.png "#45.5205,-73.5860,900,20,58&lumiere=soir" [--ui]`. Format du lien : `src/engine/hash.ts`.
+- Sources : `python -m pipeline.fetch` puis `python -m pipeline.harvest` (LiDAR vers toits et grilles de 0,5 m, environ 3 h pour l'île).
 - Pipeline : `python -m pipeline.<module>`, avec `MTL_WORK` pour le cache (hors dépôt) et `MTL_DATA` pour rediriger la sortie.
 
 ## Style

@@ -1,9 +1,8 @@
 import * as THREE from 'three'
-import type { Engine } from '../../Engine'
 import { cityMaterial } from '../../materials/city'
 import { TileLayer } from '../../tiles/TileLayer'
 
-export class BuildingLayer extends TileLayer {
+export default class BuildingLayer extends TileLayer {
   constructor() {
     super({
       id: 'buildings',
@@ -24,8 +23,5 @@ export class BuildingLayer extends TileLayer {
         return m
       },
     })
-  }
-  override async init(e: Engine) {
-    await super.init(e)
   }
 }

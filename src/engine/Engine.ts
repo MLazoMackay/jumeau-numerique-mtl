@@ -61,8 +61,15 @@ export class Engine {
       if (s.clock !== clock && s.clock.now !== clock.now && s.clock.now !== this.published) this.simTime = s.clock.now
       clock = s.clock
     })
+    canvas.addEventListener('pointerdown', (e) => (this.press = { x: e.clientX, y: e.clientY, t: e.timeStamp }))
+    canvas.addEventListener('pointerup', (e) => {
+      const p = this.press
+      if (e.button === 0 && e.timeStamp - p.t < 350 && Math.hypot(e.clientX - p.x, e.clientY - p.y) < 5) this.pick(e.offsetX, e.offsetY)
+    })
     this.resize()
   }
+  private press = { x: 0, y: 0, t: 0 }
+  private ray = new THREE.Raycaster()
   private published = 0
   /** vrai quand toutes les couches ont lu leur manifeste */
   ready = false
@@ -81,7 +88,7 @@ export class Engine {
     this.rig.snapGround()
     this.last = performance.now()
     this.raf = requestAnimationFrame(this.tick)
-    await Promise.all(this.layers.map(async (l) => l.init?.(this)))
+    await Promise.all(this.layers.map(async (l) => l.init?.(this)).map((p, i) => p.catch((e) => console.error(`Couche ${this.layers[i].id}`, e))))
     this.ready = true
     useApp.getState().setLive({ ready: true })
   }
@@ -155,6 +162,19 @@ export class Engine {
         live: { ...s.live, heading: ((heading % 360) + 360) % 360, pitch, distance, fps: Math.round(this.fps), loading: this.pending(), dark: this.lighting.dark },
       }))
     }
+  }
+
+  /** Sélectionne ce qui se trouve sous le pixel (x, y) du canvas : le plus proche, toutes couches confondues. */
+  pick(x: number, y: number) {
+    const width = this.el.clientWidth
+    const height = this.el.clientHeight
+    this.ray.setFromCamera(new THREE.Vector2((x / width) * 2 - 1, 1 - (y / height) * 2), this.rig.camera)
+    let best: ReturnType<NonNullable<Layer['pick']>> = null
+    for (const l of this.layers) {
+      const h = l.object.visible ? l.pick?.({ ray: this.ray.ray, x, y, width, height, camera: this.rig.camera }) : null
+      if (h && (!best || h.distance < best.distance)) best = h
+    }
+    useApp.getState().setLive({ selection: best?.selection ?? null })
   }
 
   flyTo(s: Partial<CameraState>, seconds?: number) {
