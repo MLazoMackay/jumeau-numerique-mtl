@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_VIEW, useApp } from '../src/state/store'
-import { type CameraState, CameraRig } from '../src/engine/CameraRig'
+import { type CameraState, CameraRig, twoFingers } from '../src/engine/CameraRig'
 import { elapsed, Engine } from '../src/engine/Engine'
 import { slopes } from '../src/engine/layers/ground/material'
 import { CityShadow } from '../src/engine/lighting/CityShadow'
@@ -447,5 +447,62 @@ describe('ombres et occlusion gardées d\'une image à l\'autre', () => {
     e.view = { ...DEFAULT_VIEW, treeDensity: 0.5 }
     once()
     expect([stale(false), stale(true), stale(true)]).toEqual([true, true, false])
+  })
+})
+
+describe('gestes à deux doigts', () => {
+  /** Rejoue des chemins de doigts comme un téléphone : à chaque pas, un événement par doigt, l'un après l'autre. */
+  const swipe = (a: [number, number, number, number], b: [number, number, number, number], steps = 12) => {
+    const el = Object.assign(new EventTarget(), { style: {}, setPointerCapture() {}, focus() {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 760 }) }) as unknown as HTMLElement
+    vi.stubGlobal('window', new EventTarget())
+    vi.stubGlobal('matchMedia', () => ({ matches: false }))
+    const rig = new CameraRig(el, () => 0)
+    rig.set({ distance: 1500, pitch: 45, heading: 0 })
+    rig.update(0.016)
+    const send = (type: string, id: number, x: number, y: number) => el.dispatchEvent(Object.assign(new Event(type), { pointerId: id, clientX: x, clientY: y, button: 0, ctrlKey: false, metaKey: false }))
+    send('pointerdown', 1, a[0], a[1])
+    send('pointerdown', 2, b[0], b[1])
+    for (let i = 1; i <= steps; i++) {
+      for (const [id, q] of [[1, a], [2, b]] as const) send('pointermove', id, q[0] + ((q[2] - q[0]) * i) / steps, q[1] + ((q[3] - q[1]) * i) / steps)
+      rig.update(0.016)
+    }
+    return rig.goal
+  }
+  it('incline quand deux doigts côte à côte montent ou descendent ensemble', () => {
+    const up = swipe([120, 500, 125, 380], [270, 510, 268, 385])
+    expect(up.pitch).toBeGreaterThan(80 - 20)
+    expect(up.distance).toBe(1500)
+    expect(up.heading).toBe(0)
+    const down = swipe([120, 380, 125, 500], [270, 385, 268, 510])
+    expect(down.pitch).toBeLessThan(5)
+    expect(down.distance).toBe(1500)
+  })
+  it('incline même quand un doigt avance par grands pas avant l\'autre', () => {
+    const g = swipe([120, 500, 120, 380], [270, 500, 270, 380], 5)
+    expect(g.pitch).toBeGreaterThan(60)
+    expect(g.heading).toBe(0)
+  })
+  it('zoome sans incliner quand les doigts s\'écartent, et tourne quand ils pivotent', () => {
+    const z = swipe([180, 400, 80, 400], [210, 400, 310, 400])
+    expect(z.distance).toBeLessThan(700)
+    expect(z.pitch).toBe(45)
+    const v = swipe([195, 380, 195, 300], [195, 420, 195, 500])
+    expect(v.distance).toBeLessThan(1000)
+    expect(v.pitch).toBe(45)
+    const r = swipe([100, 400, 130, 330], [290, 400, 260, 470])
+    expect(Math.abs(r.heading)).toBeGreaterThan(20)
+    expect(r.pitch).toBe(45)
+  })
+  it('déplace la carte quand deux doigts glissent de côté', () => {
+    const g = swipe([100, 400, 200, 402], [220, 400, 320, 402])
+    expect(g.x).toBeLessThan(-50)
+    expect(g.pitch).toBe(45)
+    expect(g.distance).toBeCloseTo(1500, 0)
+  })
+  it('attend le deuxième doigt avant de décider', () => {
+    const from = [{ x: 100, y: 400 }, { x: 250, y: 400 }]
+    expect(twoFingers(from, [{ x: 100, y: 385 }, { x: 250, y: 400 }], 10)).toBeUndefined()
+    expect(twoFingers(from, [{ x: 100, y: 385 }, { x: 250, y: 400 }], 300)).toBe('zoom')
+    expect(twoFingers(from, [{ x: 100, y: 385 }, { x: 250, y: 388 }], 20)).toBe('tilt')
   })
 })

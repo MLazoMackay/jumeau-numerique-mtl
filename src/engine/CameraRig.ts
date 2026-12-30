@@ -15,10 +15,31 @@ const D2R = Math.PI / 180
 export const LIMITS = { minDistance: 60, maxDistance: 60_000 }
 const clamp = THREE.MathUtils.clamp
 
+interface Finger { x: number; y: number }
+interface Pinch { d: number; a: number; cx: number; cy: number }
+
+/**
+ * Reconnaît un geste à deux doigts à partir du chemin de CHAQUE doigt : le navigateur annonce leurs mouvements l'un après l'autre,
+ * donc l'écart et l'angle entre eux varient toujours un peu, même quand ils glissent ensemble.
+ * Incliner : deux doigts côte à côte qui montent ou descendent ensemble. Sinon : pincer, tourner, déplacer. Indécis : undefined.
+ */
+export function twoFingers(from: Finger[], to: Finger[], ms: number): 'tilt' | 'zoom' | undefined {
+  const [a, b] = [0, 1].map((i) => ({ x: to[i].x - from[i].x, y: to[i].y - from[i].y }))
+  const la = Math.hypot(a.x, a.y)
+  const lb = Math.hypot(b.x, b.y)
+  if (Math.max(la, lb) < 6) return
+  // L'un des deux n'a pas encore bougé : on lui laisse le temps d'arriver
+  if (Math.min(la, lb) < 3) return ms < 120 && Math.max(la, lb) < 40 ? undefined : 'zoom'
+  const upright = (v: Finger) => Math.abs(v.y) > Math.abs(v.x) * 1.2
+  // Doigts l'un au-dessus de l'autre : un glissement vertical est alors un pincement
+  const beside = Math.abs(from[0].x - from[1].x) > Math.abs(from[0].y - from[1].y) * 0.6
+  return beside && a.y * b.y > 0 && upright(a) && upright(b) && Math.min(la, lb) > Math.max(la, lb) * 0.35 ? 'tilt' : 'zoom'
+}
+
 /**
  * Caméra de carte : glisser = déplacer, clic droit ou Ctrl+glisser = tourner et incliner, molette = zoom vers
- * le curseur, deux doigts = pincer, tourner, incliner. Tout passe par un état cible amorti, donc l'interface
- * peut écrire dans `goal` ou appeler `flyTo` sans à-coup.
+ * le curseur, deux doigts = pincer, tourner, déplacer, ou incliner s'ils glissent ensemble vers le haut ou le bas.
+ * Tout passe par un état cible amorti, donc l'interface peut écrire dans `goal` ou appeler `flyTo` sans à-coup.
  */
 export class CameraRig {
   readonly camera = new THREE.PerspectiveCamera(32, 1, 5, 60_000)
@@ -30,7 +51,9 @@ export class CameraRig {
   private flight?: { from: CameraState; to: CameraState; t: number; dur: number; hop: number }
   private pointers = new Map<number, { x: number; y: number }>()
   private drag?: { mode: 'pan' | 'orbit'; grab?: THREE.Vector3 }
-  private pinch?: { d: number; a: number; cx: number; cy: number; mode?: 'tilt' | 'zoom' }
+  private pinch?: Pinch & { mode?: 'tilt' | 'zoom' }
+  /** position des deux doigts au début du geste, et heure du premier mouvement */
+  private pair?: { from: Finger[]; since: number }
   /** touches enfoncées : touche physique vers caractère. Relâcher Maj change `e.key`, jamais `e.code` */
   private keys = new Map<string, string>()
   private ray = new THREE.Raycaster()
@@ -193,6 +216,7 @@ export class CameraRig {
     else {
       this.drag = undefined
       this.pinch = this.measure()
+      this.pair = { from: [...this.pointers.values()].map((p) => ({ ...p })), since: 0 }
     }
   }
   private lastMove = 0
@@ -207,15 +231,22 @@ export class CameraRig {
     if (this.pinch && this.pointers.size === 2) {
       const m = this.measure()
       const q = this.pinch
-      const da = Math.atan2(Math.sin(m.a - q.a), Math.cos(m.a - q.a))
-      const dcy = m.cy - q.cy
-      if (!q.mode && (Math.abs(m.d / q.d - 1) > 0.03 || Math.abs(da) > 0.05 || Math.abs(dcy) > 8)) q.mode = Math.abs(dcy) > 8 && Math.abs(m.d / q.d - 1) < 0.03 && Math.abs(da) < 0.05 ? 'tilt' : 'zoom'
-      if (q.mode === 'tilt') g.pitch -= dcy * 0.3
-      else if (q.mode === 'zoom') {
+      const start = this.pair!
+      start.since ||= e.timeStamp
+      const mode = q.mode ?? twoFingers(start.from, [...this.pointers.values()], e.timeStamp - start.since)
+      if (!mode) return
+      if (mode === 'tilt') g.pitch -= (m.cy - q.cy) * 0.4
+      else {
+        const p0 = this.groundPoint(q.cx, q.cy)
+        const p1 = this.groundPoint(m.cx, m.cy)
+        if (p0 && p1) {
+          g.x += clamp(p0.x - p1.x, -this.now.distance, this.now.distance)
+          g.y += clamp(p1.z - p0.z, -this.now.distance, this.now.distance)
+        }
         this.zoomAt(m.cx, m.cy, q.d / m.d)
-        g.heading -= da / D2R
+        g.heading -= Math.atan2(Math.sin(m.a - q.a), Math.cos(m.a - q.a)) / D2R
       }
-      if (q.mode) this.pinch = { ...m, mode: q.mode }
+      this.pinch = { ...m, mode }
       this.limit(g)
       return
     }
@@ -249,7 +280,7 @@ export class CameraRig {
     const rest = [...this.pointers.values()][0]
     this.drag = rest ? { mode: 'pan', grab: this.groundPoint(rest.x, rest.y) ?? undefined } : undefined
   }
-  private measure() {
+  private measure(): Pinch {
     const [a, b] = [...this.pointers.values()]
     return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, a: Math.atan2(b.y - a.y, b.x - a.x), cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 }
   }
