@@ -45,7 +45,8 @@ Cotes : fiche STM citée par Wikipédia (articles MPM-10 et MR-73).
   largeur 2,51 m, hauteur 3,71 m ; intercirculation ouverte. Face gris argent autour d'un grand masque noir vitré,
   fine barre lumineuse blanche horizontale sous le pare-brise. Côtés gris argent, touches bleues, portes et vitres sombres.
 - **MR-73** : 3 voitures par élément, rames de 6 ou 9 voitures ; largeur 2,5 m ; voiture d'environ 16,9 m (à confirmer).
-  Caisse bleue avec bande blanche (à confirmer sur photo).
+  `mr73-avant.jpg` : caisse bleu moyen, face bleue avec un large panneau blanc horizontal sous le pare-brise, phares ronds
+  superposés dans deux cadres noirs aux extrémités du panneau, grand pare-brise plat, bande blanche sur les côtés.
 
 | Ligne | Matériel | Voitures par rame |
 |---|---|---|
@@ -56,8 +57,14 @@ Cotes : fiche STM citée par Wikipédia (articles MPM-10 et MR-73).
 
 ## Trains exo
 
-Source : Wikipédia (Exo commuter rail, ALP-45DP, MultiLevel Coach). Livrée et longueur des rames : à confirmer sur photo.
+Source : Wikipédia (Exo commuter rail, ALP-45DP, MultiLevel Coach) et photo `exo-voitures.jpg`.
 
+- Livrée actuelle : caisse gris argent, plus claire sur la voiture de tête, sans blanc ni violet. Signe distinctif : un très
+  grand U arrondi plein, sur les deux étages, au centre de chaque voiture, bleu (#5585DC) ou menthe (#B4E6D5),
+  en alternance d'une voiture à l'autre. Voiture de tête sans U, face grise à grand pare-brise noir.
+- Deux rangées de fenêtres foncées sur toute la longueur, deux portes par côté vers les extrémités, bas de caisse sombre.
+- Rame photographiée : au moins 6 voitures. Longueur réelle par départ inconnue : prendre 6 voitures.
+- Livrée des locomotives non confirmée : gris argent et noir, sobre.
 - Locomotives : ALP-45DP (21,8 x 2,95 x 4,4 m) à Mont-Saint-Hilaire, Vaudreuil-Hudson et Saint-Jérôme ; F59PHI à
   Vaudreuil-Hudson, Saint-Jérôme et Candiac ; F59PH à Mont-Saint-Hilaire et Mascouche ; Siemens EC-42 récentes à
   Saint-Jérôme et Vaudreuil-Hudson.
