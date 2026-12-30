@@ -25,7 +25,9 @@ type Cles<T> = { [K in keyof ViewState]: ViewState[K] extends T ? (T extends Vie
 function Glissiere({ k, si, ...p }: { k: Cles<number>; nom: string; min: number; max: number; pas: number; format: (v: number) => string; si?: Cles<boolean> }) {
   const v = useApp((s) => s.view[k])
   const actif = useApp((s) => !si || s.view[si])
-  return <Curseur {...p} valeur={v} desactive={!actif} onChange={(x) => setView({ [k]: x })} />
+  const d = DEFAULT_VIEW[k]
+  const origine = { texte: p.format(d), atteinte: Math.abs(v - d) < p.pas / 2, retablir: () => setView({ [k]: d }) }
+  return <Curseur {...p} valeur={v} desactive={!actif} origine={origine} onChange={(x) => setView({ [k]: x })} />
 }
 function Bascule({ k, ...p }: { k: Cles<boolean>; nom: string; detail?: string }) {
   const v = useApp((s) => s.view[k])
@@ -151,7 +153,7 @@ function Detail() {
   return (
     <>
       <Case nom="Niveau de détail automatique" valeur={auto} onChange={(v) => setView({ detail: v ? 'auto' : 1 })} />
-      <Curseur nom="Niveau de détail" valeur={auto ? 1 : d} min={0.4} max={2} pas={0.1} format={(v) => (auto ? 'Automatique' : pourcent(v))} desactive={auto} onChange={(v) => setView({ detail: v })} />
+      <Curseur nom="Niveau de détail" valeur={auto ? 1 : d} min={0.4} max={2} pas={0.1} format={(v) => (auto ? 'Automatique' : pourcent(v))} desactive={auto} origine={{ texte: 'automatique', atteinte: false, retablir: () => setView({ detail: 'auto' }) }} onChange={(v) => setView({ detail: v })} />
     </>
   )
 }

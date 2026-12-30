@@ -8,6 +8,7 @@ import io
 import json
 import os
 import random
+import re
 import zipfile
 from collections import defaultdict
 from pathlib import Path
@@ -55,11 +56,34 @@ INSTANTS = ["2027-01-13T08:00", "2027-01-16T23:50", "2027-01-17T00:40", "2027-01
             "2027-03-14T00:30", "2027-03-14T01:30", "2027-03-14T03:30", "2027-03-14T09:00", "2027-01-08T00:20"]
 
 
+def published(z):
+    """Premier et dernier jour où au moins un service roule."""
+    days = defaultdict(set)
+    for r in rows(z, "calendar.txt"):
+        d, end = (dt.datetime.strptime(r[k], "%Y%m%d").date() for k in ("start_date", "end_date"))
+        while d <= end:
+            if r[d.strftime("%A").lower()] == "1":
+                days[r["service_id"]].add(d)
+            d += dt.timedelta(1)
+    for r in rows(z, "calendar_dates.txt"):
+        (days[r["service_id"]].add if r["exception_type"] == "1" else days[r["service_id"]].discard)(dt.datetime.strptime(r["date"], "%Y%m%d").date())
+    a = set().union(*days.values())
+    return min(a).isoformat(), max(a).isoformat()
+
+
+# Prochains départs : stations (nom dans l'application, noms GTFS) et instants, à la minute juste
+STATIONS = {"Berri-UQAM": r"Station Berri-UQAM", "Vendôme": r"(Station|Gare) Vendôme", "Édouard-Montpetit": r"Station Édouard-Montpetit",
+            "Gare Centrale": r"(Station )?Gare Centrale"}
+BOARDS = ["2027-01-13T08:00", "2027-01-14T00:35", "2027-01-17T02:10", "2027-03-14T00:50"]
+HORIZON = 6 * 3600
+
+
 def main():
     zone = agglomeration()
     shapely.prepare(zone)
     counts = [{"time": t, "ms": civil(t), "n": defaultdict(int)} for t in INSTANTS]
-    samples = []
+    samples, validity = [], []
+    boards = [{"station": s, "time": t, "ms": civil(t), "next": defaultdict(list)} for s in STATIONS for t in BOARDS]
     for f in sorted(GTFS.glob("*.zip")):
         key = f.stem
         z = zipfile.ZipFile(f)
@@ -70,6 +94,7 @@ def main():
             kind[r["route_id"]] = (m, r["route_short_name"].strip())
         suburb = key not in ("stm", "rem", "exo_trains")
         agency = {"stm": "STM", "rem": "REM", "stl": "STL", "rtl": "RTL"}.get(key, "exo")
+        validity.append({"feed": key, "agency": agency, "range": published(z)})
         keep = None
         if suburb:  # même règle que le pipeline : plus de 100 m dans l'agglomération
             pts = defaultdict(list)
@@ -84,6 +109,8 @@ def main():
         trips = {r["trip_id"]: (r["service_id"], *kind[r["route_id"]]) for r in rows(z, "trips.txt") if keep is None or r["shape_id"] in keep}
         if not trips:
             continue
+        board = {} if suburb else {r["stop_id"]: s for r in rows(z, "stops.txt") for s, p in STATIONS.items() if re.fullmatch(p + r"( - Quai.*)?", r["stop_name"].strip())}
+        calls, final = [], {}
         # intervalle de chaque départ
         a, b = {}, {}
         for r in rows(z, "stop_times.txt"):
@@ -94,6 +121,18 @@ def main():
                     a[t] = x
                 if y > b.get(t, -1):
                     b[t] = y
+                if r["stop_id"] in board:
+                    calls.append((board[r["stop_id"]], t, y, int(r["stop_sequence"])))
+                if board:
+                    final[t] = max(final.get(t, 0), int(r["stop_sequence"]))
+        head = {r["trip_id"]: r["trip_headsign"].strip() for r in rows(z, "trips.txt")} if board else {}
+        for c in boards:
+            d0 = dt.date.fromisoformat(c["time"][:10])
+            for k in (-1, 0, 1):
+                on, o = active(z, d0 + dt.timedelta(k)), origin(d0 + dt.timedelta(k))
+                for s, t, y, n in calls:
+                    if s == c["station"] and trips[t][1] != "bus" and trips[t][0] in on and n < final[t] and 0 <= o + y * 1000 - c["ms"] <= HORIZON * 1000:
+                        c["next"]["|".join((*trips[t][1:], head[t]))].append(o + y * 1000)
         for c in counts:
             d0 = dt.date.fromisoformat(c["time"][:10])
             for k in (-1, 0, 1):
@@ -138,7 +177,8 @@ def main():
                             "arr": [s[1] for s in q], "dep": [s[2] for s in q],
                             "x": [round(float(v), 1) for v in x], "y": [round(float(v), 1) for v in y]})
         print(key, len(trips), "départs,", len(want), "échantillons", flush=True)
-    out = {"counts": [{**c, "n": dict(sorted(c["n"].items()))} for c in counts], "samples": samples}
+    out = {"counts": [{**c, "n": dict(sorted(c["n"].items()))} for c in counts], "validity": validity,
+           "boards": [{**c, "next": {k: sorted(v)[:3] for k, v in sorted(c["next"].items())}} for c in boards], "samples": samples}
     (Path(__file__).parent / "transit_fixture.json").write_text(json.dumps(out, separators=(",", ":"), ensure_ascii=False), "utf8")
     print(len(samples), "échantillons", [(c["time"], dict(c["n"])) for c in counts])
 

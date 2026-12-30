@@ -1,10 +1,15 @@
+import { readFileSync } from 'node:fs'
+import { gunzipSync } from 'node:zlib'
 import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
+import { foot, stationSpots, trimWay } from '../src/engine/layers/transit/align'
 import { chance, CONSISTS, consistFor } from '../src/engine/layers/transit/fleet'
 import { ARTIC, AZUR, BUILD, BUS, type CarKind, EXO, MR73, REM } from '../src/engine/layers/transit/geometry'
 import { hhmm, lineName, tripOf, vehicleId } from '../src/engine/layers/transit/info'
 import { Coverage } from '../src/engine/layers/transit/lines'
 import { Cursor, makeWay } from '../src/engine/layers/transit/path'
+import { decode } from '../src/engine/tiles/codec'
+import { Timetable, type TimetableIndex } from '../src/engine/transit/Timetable'
 import type { Line, Path } from '../src/engine/transit/types'
 
 /** Tracé droit vers l'est, un point tous les 10 m : pont à +8 m, puis tunnel à -20 m sous un sol à 30 m. */
@@ -120,5 +125,43 @@ describe('fiches', () => {
     expect(tripOf(vehicleId(196619967))).toBe(196619967)
     expect(tripOf('s:abc')).toBeNull()
     expect(hhmm(Date.UTC(2027, 0, 11, 13, 5))).toBe('08\u00a0h\u00a005')
+  })
+})
+
+describe('stations et terminus', () => {
+  it('place chaque station au centre des voies et arrête les tracés aux terminus', async () => {
+    const index = JSON.parse(readFileSync('public/data/transit/index.json', 'utf8')) as TimetableIndex
+    const tt = new Timetable(index, async (f) => {
+      const b = gunzipSync(readFileSync(`public/data/transit/${f}`))
+      return decode(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer) as never
+    })
+    await tt.load('rail')
+    const ways = new Map<number, ReturnType<typeof makeWay>>()
+    const way = (i: number) => ways.get(i) ?? (ways.set(i, makeWay(tt.path(i), () => 0, true)), ways.get(i)!)
+    const spots = stationSpots(tt, way)
+    const name = (k: number) => tt.stations[k].name
+    expect(new Set(spots.map((x) => x.station)).size).toBe(tt.stations.length)
+    // Chaque repère est au milieu des voies de ses lignes, même là où deux lignes se croisent
+    for (const x of spots.filter((q) => q.modes[0] === 'metro')) for (const l of x.lines.filter((q) => tt.lines[q].mode === 'metro')) {
+      const d = tt.tracks('metro').filter((i) => tt.path(i).line === l).map((i) => foot(way(i), x.x, x.y).d)
+      expect(Math.min(...d), name(x.station)).toBeLessThan(8)
+    }
+    const at = (n: string) => spots.filter((x) => name(x.station) === n)
+    expect(at('Jean-Talon')).toHaveLength(1)
+    // À Berri, les quais jaunes sont à 120 m du croisement : un repère à part, au bout de la ligne jaune
+    expect(at('Berri-UQAM').map((x) => x.lines.map((l) => tt.lines[l].short).join())).toEqual(['1,2', '4'])
+    const ends = new Set<string>()
+    for (const mode of ['metro', 'rem', 'train'] as const) for (const i of tt.tracks(mode)) {
+      const w = trimWay(tt, i, way, spots)
+      const full = way(i)
+      for (const [k, q] of [[0, 0], [w.n - 1, full.n - 1]]) {
+        const moved = Math.hypot(w.P[3 * k] - full.P[3 * q], w.P[3 * k + 1] - full.P[3 * q + 1]) > 0.5
+        const x = spots.find((y) => Math.hypot(y.x - w.P[3 * k], y.y - w.P[3 * k + 1]) < 0.5)
+        if (moved) expect(x, `bout coupé du tracé ${i}`).toBeDefined()
+        if (x) ends.add(name(x.station))
+      }
+      for (let k = 1; k < w.n; k++) expect(w.S[k]).toBeGreaterThan(w.S[k - 1])
+    }
+    for (const n of ['Longueuil\u2013Université-de-Sherbrooke', 'Berri-UQAM', 'Angrignon', 'Honoré-Beaugrand', 'Côte-Vertu', 'Montmorency', 'Snowdon', 'Saint-Michel', 'Brossard', 'Deux-Montagnes', "Anse-à-l'Orme", "Lucien-L'Allier", 'Gare Centrale', 'Gare Candiac', 'Gare Mascouche', 'Gare Saint-Jérôme']) expect([...ends]).toContain(n)
   })
 })

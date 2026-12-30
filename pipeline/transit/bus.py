@@ -17,6 +17,8 @@ from .geom import BRIDGE, GROUND, TUNNEL, cumlen, drape, normals, resample, smoo
 from .gtfs import read_feed, read_shapes
 
 STEP = 4.0
+# Limite supposée (km/h) quand Overture n'en donne pas, dans l'ordre de MAIN
+SPEED = [100, 80, 50, 50, 50, 40, 50, 20, 40, 30]
 MAIN = ["motorway", "trunk", "primary", "secondary", "tertiary", "residential", "unclassified", "living_street", "unknown", "service"]
 
 
@@ -33,9 +35,9 @@ class Streets:
     def __init__(self, near):
         """near : arbre des formes à recaler."""
         import pyarrow.parquet as pq
-        a, b, kind, one, lv = [], [], [], [], []
+        a, b, kind, one, lv, vmax = [], [], [], [], [], []
         f = pq.ParquetFile(WORK / "ov" / "segment.parquet")
-        cols = ["subtype", "class", "subclass", "road_flags", "access_restrictions", "geometry"]
+        cols = ["subtype", "class", "subclass", "road_flags", "access_restrictions", "speed_limits", "geometry"]
         for batch in f.iter_batches(50_000, columns=cols):
             t = batch.to_pandas()
             t = t[(t.subtype == "road") & t["class"].isin(MAIN) & ~t.subclass.isin(["driveway", "parking_aisle"])]
@@ -54,11 +56,17 @@ class Streets:
                     for v in r["values"]:
                         if v in ("is_bridge", "is_tunnel"):
                             l[(mid >= lo) & (mid <= hi)] = BRIDGE if v == "is_bridge" else TUNNEL
-                a.append(c[:-1]), b.append(c[1:]), lv.append(l)
+                w = np.full(n, SPEED[MAIN.index(t["class"].iloc[k])], "f4")
+                for r in t.speed_limits.iloc[k] if t.speed_limits.iloc[k] is not None else []:
+                    if r["max_speed"] and not r["when"]:
+                        lo, hi = r["between"] if r["between"] is not None else (0, 1)
+                        w[(mid >= lo) & (mid <= hi)] = r["max_speed"]["value"] * (1.609 if r["max_speed"]["unit"] == "mph" else 1)
+                a.append(c[:-1]), b.append(c[1:]), lv.append(l), vmax.append(w)
                 kind.append(np.full(n, MAIN.index(t["class"].iloc[k]), "u1"))
                 one.append(np.full(n, oneway(t.access_restrictions.iloc[k]), "i1"))
         self.a, self.b = np.concatenate(a), np.concatenate(b)
         self.kind, self.one, self.lv = np.concatenate(kind), np.concatenate(one), np.concatenate(lv)
+        self.speed = np.concatenate(vmax) / 3.6
         self.tree = STRtree(shapely.linestrings(np.stack([self.a, self.b], 1)))
         # Chaussées : les intersections n'ont pas de bord utile, le décalage y est interpolé
         t = pq.read_table(WORK / "ville" / "voirie.parquet", columns=["CATEGORIECHAUSSEE_REF", "POSITION_REF", "geometry"],
@@ -126,7 +134,7 @@ def oneway(rules):
 
 
 def place(shape, streets):
-    """Forme GTFS -> (points à pas STEP, niveau)."""
+    """Forme GTFS -> (points à pas STEP, niveau, limite de vitesse en m/s)."""
     from scipy.ndimage import median_filter
     p = smooth(resample(shape, STEP), 1.0)
     n = normals(p)
@@ -154,7 +162,9 @@ def place(shape, streets):
     p = smooth(p, 5 / STEP)
     level = np.where(on, streets.lv[k], GROUND).astype("u1")
     level = np.where((city != 255) & (city != GROUND), city, level)
-    return p, median_filter(level, 5, mode="nearest")
+    # hors des rues connues (terminus, voie réservée) : 50 km/h ; le filtre écarte les rues croisées et les bretelles longées
+    speed = median_filter(np.where(on, streets.speed[k], 50 / 3.6), 15, mode="nearest")
+    return p, median_filter(level, 5, mode="nearest"), speed
 
 
 def distance_to(good, n):
@@ -169,8 +179,10 @@ _job = {}
 
 def finish(k):
     """Un tracé complet, dans un processus de travail (hérite de _job par fork)."""
-    p, l = place(_job["shapes"][k], _job["streets"])
-    return p, drape(p, STEP, l, _job["dtm"], _job["deck"], 14, clearance=6.5), l
+    p, l, v = place(_job["shapes"][k], _job["streets"])
+    s = cumlen(p)
+    free = np.r_[0, np.cumsum(np.diff(s) * 2 / (v[1:] + v[:-1]))]
+    return p, drape(p, STEP, l, _job["dtm"], _job["deck"], 14, clearance=6.5), l, s, free
 
 
 def build_bus(name, keys, dtm, deck, lines, bbox=None, workers=2, log=print):
@@ -193,6 +205,8 @@ def build_bus(name, keys, dtm, deck, lines, bbox=None, workers=2, log=print):
             shapes[(key, k)] = sh[k]
         feeds.append((f, t))
         log(f"  {key} : {len(ok)} tracés sur {len(sh)}, {len(t)} départs", flush=True)
+    if not shapes:
+        raise SystemExit(f"{name} : aucun tracé dans ce rectangle")
     order = sorted(shapes)
     streets = Streets(STRtree([shapely.linestrings(shapes[k]) for k in order]))
     log(f"  {len(streets.a)} tronçons de rue, {len(streets.way)} chaussées", flush=True)
@@ -207,9 +221,9 @@ def build_bus(name, keys, dtm, deck, lines, bbox=None, workers=2, log=print):
     made = {}
     _job.update(shapes=shapes, streets=streets, dtm=dtm, deck=deck)
     with ProcessPoolExecutor(workers, mp_context=get_context("fork")) as ex:
-        for i, (k, (p, z, l)) in enumerate(zip(order, ex.map(finish, order, chunksize=4))):
+        for i, (k, (p, z, l, s, free)) in enumerate(zip(order, ex.map(finish, order, chunksize=4))):
             j = paths.add(p, z, l, first[k])
-            made[k] = None if j is None else (j, p, cumlen(p))
+            made[k] = None if j is None else (j, p, s, free)
             if i % 100 == 99:
                 log(f"  {i + 1}/{len(order)} tracés", flush=True)
     svc, n = [], 0

@@ -10,6 +10,7 @@ import type { LabelsApi, PointLabel } from '../labels/types'
 import { type Car, type Consist, consistFor, LIVERY_OF } from './fleet'
 import { Follow } from './follow'
 import { BUILD, type CarKind } from './geometry'
+import { type Spot, stationSpots, trimWay } from './align'
 import { stationId, stationInfo, tripOf, vehicleInfo } from './info'
 import { Lines, screenUniforms } from './lines'
 import { disposeVehicleMaterials, vehicleMaterial, vehicleUniforms } from './livery'
@@ -151,9 +152,11 @@ export default class TransitLayer implements Layer {
   private seen = new Float32Array(2048 * SEEN)
   private seenN = 0
 
-  private marked: Station[] = []
+  /** repères de toutes les stations, au centre des voies */
+  private spots: Spot[] = []
+  /** repères affichés : `h` = altitude ; `first` : porte le nom de la station */
+  private marks: { s: Station; x: number; y: number; h: number; colors: string[]; first: boolean }[] = []
   private markedKey = ''
-  private markedY: number[] = []
   private stopsKey = ''
   private publishAt = 0
   private countAt = 0
@@ -170,10 +173,11 @@ export default class TransitLayer implements Layer {
     this.follow.onStop = () => useApp.getState().setTransit({ follow: null })
     const tt = await loadTimetable(engine.dataUrl)
     this.rgb = tt.lines.map((l) => parseInt(l.color.slice(1), 16))
-    this.lines = new Lines(tt, (i) => this.way(i))
+    this.timetable = tt
+    this.spots = stationSpots(tt, (i) => this.way(i))
+    this.lines = new Lines(tt, (i) => this.way(i), (i) => trimWay(tt, i, (k) => this.way(k), this.spots))
     this.object.add(this.lines.object, this.stops.object, this.stations.object, this.pills.object)
     tt.onload = (id) => this.loaded(id)
-    this.timetable = tt
     this.lines.buildRail()
     this.loaded('rail')
     engine.renderer.compile(this.object, engine.rig.camera, engine.scene)
@@ -495,23 +499,34 @@ export default class TransitLayer implements Layer {
 
   private setStations(on: boolean, modes: Record<TransitMode, boolean>) {
     const tt = this.timetable!
-    this.marked = on ? tt.stations.filter((s) => s.modes.some((m) => modes[m])) : []
-    const colors = this.marked.map((s) => [...new Set(s.lines.filter((i) => modes[tt.lines[i].mode]).map((i) => (tt.lines[i].mode === 'rem' ? tt.lines[s.lines.find((k) => tt.lines[k].mode === 'rem')!].color : tt.lines[i].color)))].slice(0, 4))
-    this.markedY = this.marked.map((s) => this.platform(s))
-    const major = (s: Station) => s.modes.some((m) => m !== 'train' && modes[m])
-    this.stations.set(this.marked.map((s, i) => ({ x: s.x, y: this.markedY[i], z: -s.y, colors: colors[i], station: true, scale: major(s) ? 1 : 0.86 })))
+    const major = (p: { modes: TransitMode[] }) => p.modes.some((m) => m !== 'train' && modes[m])
+    const color = (l: number) => tt.lines[tt.lines[l].mode === 'rem' ? tt.lines.findIndex((x) => x.mode === 'rem') : l].color
+    const named = new Set<number>()
+    this.marks = []
+    for (const p of on ? this.spots : []) {
+      const lines = p.lines.filter((l) => modes[tt.lines[l].mode])
+      if (!lines.length) continue
+      this.marks.push({ s: tt.stations[p.station], x: p.x, y: p.y, h: this.platform(p), colors: [...new Set(lines.map(color))].slice(0, 4), first: !named.has(p.station) })
+      named.add(p.station)
+    }
+    this.stations.set(this.marks.map((k) => ({ x: k.x, y: k.h, z: -k.y, colors: k.colors, station: true, scale: major(k.s) ? 1 : 0.86 })))
+    // Un seul nom par station, même quand ses lignes ont chacune leur repère
     this.engine.get<Layer & LabelsApi>('labels')?.setPoints(
       'stations',
-      this.marked.map((s, i): PointLabel => ({
-        id: stationId(s.id), x: s.x, y: s.y, z: this.markedY[i], text: s.name, kind: 'station',
-        priority: colors[i].length > 1 ? 100 : major(s) ? 60 : 30, maxDistance: colors[i].length > 1 ? 13_000 : major(s) ? 9000 : 11_000, colors: colors[i],
-      })),
+      this.marks.filter((k) => k.first).map((k): PointLabel => {
+        const all = [...new Set(this.marks.filter((q) => q.s === k.s).flatMap((q) => q.colors))]
+        return {
+          id: stationId(k.s.id), x: k.x, y: k.y, z: k.h, text: k.s.name, kind: 'station',
+          priority: all.length > 1 ? 100 : major(k.s) ? 60 : 30, maxDistance: all.length > 1 ? 13_000 : major(k.s) ? 9000 : 11_000, colors: k.colors,
+        }
+      }),
     )
   }
   /** Altitude du repère : le quai s'il est en hauteur, sinon le sol. */
-  private platform(s: Station) {
+  private platform(s: Spot) {
     const tt = this.timetable!
-    let y = s.z
+    const z = this.engine.terrain.at(s.x, s.y)
+    let y = z
     let best = 45
     for (const mode of ['rem', 'train'] as const) {
       if (!s.modes.includes(mode)) continue
@@ -521,7 +536,7 @@ export default class TransitLayer implements Layer {
           const d = Math.hypot(w.P[3 * k] - s.x, w.P[3 * k + 1] - s.y)
           if (d < best) {
             best = d
-            y = Math.max(s.z, w.y[k])
+            y = Math.max(z, w.y[k])
           }
         }
       }
@@ -545,13 +560,12 @@ export default class TransitLayer implements Layer {
     // Le repère d'une station est dessiné par-dessus les rames : il gagne s'il est touché en plein, sinon le véhicule passe avant
     let station: Station | null = null
     let away = 13
-    for (let i = 0; i < this.marked.length; i++) {
-      const s = this.marked[i]
-      const q = px(s.x, this.markedY[i], -s.y)
+    for (const k of this.marks) {
+      const q = px(k.x, k.h, -k.y)
       const e = q ? Math.hypot(q.x - p.x, q.y - p.y) : 99
       if (e < away) {
         away = e
-        station = s
+        station = k.s
       }
     }
     if (station && away < 8) return { distance: 1, selection: stationInfo(tt, station, fr, simTime) }
@@ -607,7 +621,7 @@ export default class TransitLayer implements Layer {
       for (let i = 0; i < fr.count && !running; i++) running = fr.trip[i] === trip
       next = running ? vehicleInfo(tt, trip, f.simTime) : null
     } else {
-      const s = this.marked.find((x) => stationId(x.id) === sel.id)
+      const s = this.marks.find((k) => stationId(k.s.id) === sel.id)?.s
       next = s ? stationInfo(tt, s, fr, f.simTime) : null
     }
     const text = JSON.stringify(next)

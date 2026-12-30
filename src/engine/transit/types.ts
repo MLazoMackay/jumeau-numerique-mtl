@@ -61,17 +61,42 @@ export const MODES: TransitMode[] = ['metro', 'bus', 'rem', 'train']
 export interface TripDetails {
   line: Line
   headsign: string
-  /** prochains arrêts, heure prévue en ms epoch */
+  /** prochains arrêts, heure prévue en ms epoch : à la seconde publiée, ou dans la minute publiée si la source s'arrête à la minute */
   next: { name: string; time: number }[]
   origin: string
   destination: string
 }
 
+/** Un départ d'une station, que le véhicule soit déjà en route ou non. */
+export interface Departure {
+  /** heure prévue, ms epoch */
+  time: number
+  /** même identifiant que VehicleFrame.trip */
+  trip: number
+  /** indice dans `lines` */
+  line: number
+  headsign: string
+  /** vrai si le véhicule circule déjà (donc visible et suivable) */
+  running: boolean
+}
+
+/** Période publiée par une agence. */
+export interface Validity {
+  /** nom affiché : 'STM', 'exo (bus)' */
+  agency: string
+  modes: TransitMode[]
+  /** bus des couronnes */
+  suburban: boolean
+  /** 'AAAA-MM-JJ' ; plusieurs secteurs : période commune à tous */
+  from: string
+  to: string
+}
+
 export interface TimetableApi {
   readonly lines: Line[]
   readonly stations: Station[]
-  /** périodes de validité par agence, 'AAAA-MM-JJ' */
-  readonly validity: { agency: string; from: string; to: string }[]
+  /** périodes de validité par agence */
+  readonly validity: Validity[]
   /** met à jour et renvoie la même instance de VehicleFrame */
   at(simTime: number, modes: Record<TransitMode, boolean>, suburban: boolean): VehicleFrame
   /** véhicules en service par mode, y compris les modes masqués */
@@ -82,6 +107,12 @@ export interface TimetableApi {
   /** tracés à dessiner pour un mode (sans doublons) */
   tracks(mode: TransitMode): number[]
   details(trip: number, simTime: number): TripDetails | null
-  /** vrai si l'agence publie un horaire pour cette date ; sinon la dernière semaine connue est projetée */
-  covered(simTime: number, mode: TransitMode): boolean
+  /** les `n` prochains départs de chaque direction (ligne et destination) d'une station, trajets à venir compris, triés par heure ;
+   * `horizon` en ms (6 h par défaut) */
+  nextDepartures(stationId: string, t: number, n: number, horizon?: number): Departure[]
+  /** vrai si toutes les agences du mode publient un horaire pour cette date ; sinon une semaine comparable est projetée pour celles
+   * qui manquent (voir `coverage`). `suburban` faux : sans les bus des couronnes */
+  covered(simTime: number, mode: TransitMode, suburban?: boolean): boolean
+  /** validité de chaque agence, avec `covered` pour cette date */
+  coverage(simTime: number): (Validity & { covered: boolean })[]
 }

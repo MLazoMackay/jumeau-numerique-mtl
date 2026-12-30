@@ -49,11 +49,16 @@ def clean(s):
     return re.sub(r"\s+", " ", s or "").strip()
 
 
+# Noms abrégés ou en capitales dans les fichiers publiés
+NOMS = {"longueuiludesherbrooke": "Longueuil\u2013Université-de-Sherbrooke", "longueuiluniversitédesherbrooke": "Longueuil\u2013Université-de-Sherbrooke"}
+
+
 def station_name(s):
     """Nom d'affichage d'une station : sans « Station », numéro de quai ni zone tarifaire."""
     s = clean(s)
     s = re.sub(r"\s*(-\s*)?\b(quai|zone)\b.*$", "", s, flags=re.I)
-    return re.sub(r"^station\s+", "", s, flags=re.I)
+    s = re.sub(r"^station\s+", "", s, flags=re.I)
+    return NOMS.get(re.sub(r"\W+", "", s).lower(), s)
 
 
 def read_services(z):

@@ -44,7 +44,7 @@ export function Interrupteur({ nom, detail, valeur, onChange }: { nom: string; d
         {nom}
         {detail && <span className="block text-note font-normal text-ink-3">{detail}</span>}
       </label>
-      <Switch.Root id={id} checked={valeur} onCheckedChange={onChange} className="relative h-5 w-9 shrink-0 rounded-full bg-edge transition-colors duration-150 before:absolute before:-inset-2 data-checked:bg-ink">
+      <Switch.Root id={id} checked={valeur} onCheckedChange={onChange} className="relative flex h-5 w-9 shrink-0 items-center rounded-full bg-edge transition-colors duration-150 before:absolute before:-inset-2 data-checked:bg-ink">
         <Switch.Thumb className="block size-4 translate-x-0.5 rounded-full bg-surface transition-transform duration-150 data-checked:translate-x-4.5" />
       </Switch.Root>
     </div>
@@ -77,13 +77,23 @@ interface CurseurProps {
   format: (v: number) => string
   onChange: (v: number) => void
   desactive?: boolean
+  /** la valeur affichée devient un bouton qui ramène le réglage à son origine */
+  origine?: { texte: string; atteinte: boolean; retablir: () => void }
 }
-export function Curseur({ nom, valeur, min, max, pas, format, onChange, desactive }: CurseurProps) {
+export function Curseur({ nom, valeur, min, max, pas, format, onChange, desactive, origine: o }: CurseurProps) {
   return (
     <Slider.Root value={valeur} min={min} max={max} step={pas} largeStep={pas * 5} thumbAlignment="edge" disabled={desactive} onValueChange={(v) => onChange(v as number)} className="py-1 data-disabled:opacity-45">
       <div className="flex justify-between gap-3">
         <Slider.Label className="font-medium">{nom}</Slider.Label>
-        <span className="text-ink-2">{format(valeur)}</span>
+        {!o || desactive ? (
+          <span className="text-ink-2">{format(valeur)}</span>
+        ) : (
+          <Bulle texte={o.atteinte ? 'Valeur par défaut' : `Revenir à ${o.texte}`}>
+            <button type="button" aria-label={`${nom} : ${format(valeur)}. Revenir à la valeur par défaut, ${o.texte}`} aria-disabled={o.atteinte} onClick={() => o.atteinte || o.retablir()} className="relative -mx-1.5 rounded-sm px-1.5 text-ink-2 before:absolute before:-inset-y-1.5 before:inset-x-0 not-aria-disabled:font-semibold not-aria-disabled:text-ink not-aria-disabled:underline not-aria-disabled:decoration-edge not-aria-disabled:decoration-dotted not-aria-disabled:underline-offset-4 hover:not-aria-disabled:bg-control aria-disabled:cursor-default">
+              {format(valeur)}
+            </button>
+          </Bulle>
+        )}
       </div>
       <Slider.Control className="flex h-8 w-full touch-none items-center select-none">
         <Slider.Track className="h-1 w-full rounded-full bg-control">

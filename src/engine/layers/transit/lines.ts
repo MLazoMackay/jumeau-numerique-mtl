@@ -209,6 +209,7 @@ export class Coverage {
 
 /** Tracés des lignes. Rail : un seul maillage, dessiné dans l'ordre (liseré puis couleur, mode par mode). Bus : un maillage par carré de 4 km. */
 export class Lines {
+  /** `rail` : tracés du métro, du REM et des trains tels que dessinés, coupés aux terminus. */
   readonly object = new THREE.Group()
   private front = material(false)
   private hidden = material(true)
@@ -216,16 +217,17 @@ export class Lines {
   private seen?: Coverage
   private packs = 0
 
-  constructor(private tt: Timetable, private way: (path: number) => Way) {
+  constructor(private tt: Timetable, private way: (path: number) => Way, private rail = way) {
     this.object.name = 'traces'
   }
 
   buildRail() {
     const r = new Ribbon()
+    const drawn = new Map((['train', 'rem', 'metro'] as const).flatMap((m) => this.tt.tracks(m)).map((i) => [i, this.rail(i)]))
     for (const mode of ['train', 'rem', 'metro'] as const) {
       for (const casing of [8, 0]) {
         for (const i of this.tt.tracks(mode)) {
-          const w = this.way(i)
+          const w = drawn.get(i)!
           r.add(w, 0, w.n - 1, hex(this.tt.lines[this.tt.path(i).line].color), GROUP[mode] + casing)
         }
       }
