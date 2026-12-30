@@ -18,7 +18,7 @@ export class TileLoader {
   private seq = 0
   constructor(
     count = Math.min(4, Math.max(2, (navigator.hardwareConcurrency || 4) - 2)),
-    private perWorker = 4,
+    private perWorker = 6,
   ) {
     for (let i = 0; i < count; i++) {
       const w = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
@@ -46,7 +46,7 @@ export class TileLoader {
       q.reject(new Error('annulé'))
     } else if (this.active.has(id)) this.workers[this.active.get(id)!.worker!].postMessage({ id, abort: true })
   }
-  /** À appeler une fois par image. */
+  /** Remplit les emplacements libres. Appelé à chaque image et dès qu'une tuile arrive. */
   pump() {
     while (this.queue.size) {
       const w = this.load.indexOf(Math.min(...this.load))
@@ -64,10 +64,12 @@ export class TileLoader {
   private done(w: number, m: { id: number; data?: TileData; error?: string }) {
     const j = this.active.get(m.id)
     this.load[w]--
-    if (!j) return
-    this.active.delete(m.id)
-    if (m.data) j.resolve(m.data)
-    else j.reject(new Error(m.error))
+    if (j) {
+      this.active.delete(m.id)
+      if (m.data) j.resolve(m.data)
+      else j.reject(new Error(m.error))
+    }
+    this.pump()
   }
   dispose() {
     this.workers.forEach((w) => w.terminate())
