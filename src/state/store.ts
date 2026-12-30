@@ -92,9 +92,12 @@ export interface AppState {
   resetView: () => void
 }
 
+/** Téléphone ou petite tablette : mémoire graphique limitée et puce qui chauffe, la qualité s'y ajuste d'elle-même. */
+export const MOBILE = typeof matchMedia === 'function' && matchMedia('(pointer: coarse) and (max-device-width: 900px)').matches
+
 export const DEFAULT_VIEW: ViewState = {
   lightMode: 'ambiance', lightPreset: 'jour', sunAzimuth: 205, sunAltitude: 48, sunIntensity: 1, ambient: 1,
-  shadows: true, shadowStrength: 0.75, ao: true, haze: 0.8, fov: 32, quality: 'elevee', detail: 'auto',
+  shadows: true, shadowStrength: 0.75, ao: true, haze: 0.8, fov: 32, quality: MOBILE ? 'auto' : 'elevee', detail: 'auto',
   buildings: true, trees: true, treeDensity: 1, labels: { rues: true, lieux: true, stations: true },
 }
 

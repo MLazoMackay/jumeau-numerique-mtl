@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { SunLight } from 'three/addons/lights/SunLight.js'
-import type { ViewState } from '../../state/store'
+import { MOBILE, type ViewState } from '../../state/store'
 import { CityShadow } from './CityShadow'
 import { type LightPreset, mix, type MoodValues, moodForAltitude, MOODS, VALUES, values } from './palette'
 import { sunPosition } from './sun'
@@ -52,7 +52,7 @@ export class Lighting {
   constructor(private scene: THREE.Scene, private renderer: THREE.WebGLRenderer) {
     this.sun.shadow = new CityShadow()
     this.sun.castShadow = true // dès avant la première image : ce que les couches compilent en s'ouvrant servira
-    this.sun.shadow.mapSize.set(4096, 4096)
+    this.sun.shadow.mapSize.setScalar(MOBILE ? 2048 : 4096)
     this.sun.shadow.bias = -0.0004
     this.sun.shadow.normalBias = 0.6
     this.sun.shadow.radius = 2.5

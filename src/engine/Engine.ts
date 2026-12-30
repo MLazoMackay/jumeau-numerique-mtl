@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { useApp, type ViewState } from '../state/store'
+import { MOBILE, useApp, type ViewState } from '../state/store'
 import { CameraRig, type CameraState } from './CameraRig'
 import { AmbientOcclusion } from './lighting/AmbientOcclusion'
 import { Lighting, shared } from './lighting/Lighting'
@@ -10,11 +10,18 @@ import { TileLoader } from './tiles/loader'
 import type { Frame, Layer } from './types'
 
 /** Profils de qualité. `detail` multiplie toutes les distances de niveau de détail. */
-export const QUALITY = {
+const DESKTOP = {
   elevee: { pixelRatio: 2, shadowMap: 4096, detail: 1.25 },
   moyenne: { pixelRatio: 1.25, shadowMap: 2048, detail: 0.9 },
   basse: { pixelRatio: 1, shadowMap: 1024, detail: 0.6 },
-} as const
+}
+/** Sur téléphone, l'écran est très dense : on garde la netteté, on économise sur les ombres (4 fois moins de mémoire) et le détail au loin. */
+const PHONE: typeof DESKTOP = {
+  elevee: { pixelRatio: 2, shadowMap: 2048, detail: 0.9 },
+  moyenne: { pixelRatio: 1.6, shadowMap: 1536, detail: 0.7 },
+  basse: { pixelRatio: 1.25, shadowMap: 1024, detail: 0.5 },
+}
+export const QUALITY = MOBILE ? PHONE : DESKTOP
 
 const lens = new THREE.Vector4()
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
