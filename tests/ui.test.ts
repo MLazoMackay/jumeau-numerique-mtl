@@ -187,7 +187,7 @@ describe('recherche', () => {
     expect(chercher(reel, 'mcgill rem').map((l) => l.detail)).toEqual(['REM, Ici'])
     expect(noms('gare dorval')).toEqual(['Dorval'])
     expect(noms('panama ici')).toEqual(['Panama'])
-    // « St-Laurent » se trouve dans des noms : le secteur ne vient pas s'y mêler
+    // Un nom répond : le secteur « Saint-Laurent » ne s'y mêle pas
     expect(chercher(normaliser([e('Rue Saint-Denis', 'rue'), e('Place Denis', 'rue', 'Saint-Laurent')]), 'st-denis')).toHaveLength(1)
     expect(noms('metro st-laurent')).toEqual(['Saint-Laurent'])
   })

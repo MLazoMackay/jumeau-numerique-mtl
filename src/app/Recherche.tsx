@@ -59,7 +59,7 @@ export function Recherche() {
         items={resultats} filter={null} mode="none" autoHighlight itemToStringValue={(l: Lieu) => l.texte}
         value={texte} onValueChange={(v, d) => d.reason !== 'item-press' && setTexte(v)} open={deplie} onOpenChange={setOuvert}
       >
-        <Autocomplete.InputGroup className="flotte flex h-10 cursor-text items-center gap-2.5 pr-3 pl-3 focus-within:outline-2 focus-within:outline-ink max-md:h-11">
+        <Autocomplete.InputGroup className="flotte flex h-10 cursor-text items-center gap-2.5 pr-3 pl-3 has-[input:focus]:outline-2 has-[input:focus]:outline-ink max-md:h-11">
           <Search size={16} className="shrink-0 text-ink-3" />
           <Autocomplete.Input
             ref={champ} aria-label="Chercher une rue, un quartier, un parc ou une station" placeholder="Rue, quartier, parc ou station" spellCheck={false}

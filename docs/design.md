@@ -69,8 +69,8 @@ et s'y recentre. Ouvrir ou masquer le panneau déplace d'un même mouvement le t
 | Rail | collé à gauche, pleine hauteur, 56 px, filet côté carte, toujours visible. Icônes seules dans des cases de 40 px, nom en infobulle et en `aria-label`. De haut en bas : logo, bouton du panneau, panneaux du registre (l'actif sur une case d'encre), puis Partager, Thème, Sources |
 | Panneau | collé au rail, pleine hauteur, 320 px |
 | Recherche | en haut au centre de la zone libre, 360 sur 40 px, à 16 px du bord, toujours visible |
-| Fiche | en haut à droite, 288 px : libellé à gauche, valeur à droite, filets, bouton « Suivre » plein. Le rappel du suivi se range sous la recherche |
-| Barre de temps | en bas au centre, 760 sur 60 px au plus, à 32 px du bord |
+| Fiche | en haut à droite, 288 px : libellé à gauche, valeur à droite, filets, bouton « Suivre » plein. Une ligne qui répète le titre est retirée, une heure ne passe jamais seule à la ligne (`lignesUtiles` dans `format.ts`). Le rappel du suivi se range sous la recherche |
+| Barre de temps | en bas au centre, 800 sur 60 px au plus, à 32 px du bord |
 | Commandes | en bas à droite, 44 px : boussole, zoom, 2D ou 3D, vue initiale, plein écran |
 | Dernière ligne | à 8 px du bord : lieu et échelle à gauche, attribution à droite, sans fond, avec un halo. Rien ne la recouvre et elle n'est jamais tronquée |
 
@@ -88,7 +88,8 @@ La zone libre décide (requêtes de conteneur `scene`), pas la fenêtre.
 | Largeur de la zone libre | Effet |
 |---|---|
 | moins de 992 px, fiche ouverte | la fiche pousse la recherche vers la gauche, puis la rétrécit |
-| 880 px et moins | mois abrégé, un seul bouton de vitesse, pas de repère de midi |
+| 960 px et moins | barre de temps plus serrée |
+| 880 px et moins | mois abrégé, un seul bouton de vitesse |
 | 720 px et moins | pas de nom de lieu au bas |
 | 640 px et moins | barre de temps sur deux rangées, commandes au-dessus, fiche sous la recherche, attribution courte |
 
@@ -106,6 +107,16 @@ Les commandes passent dessous à droite, avec le partage ; le thème se règle d
 | Échap | masquer le panneau, ou fermer ce qui est ouvert au-dessus |
 
 Dans un champ de texte ou une fenêtre ouverte, Ctrl B et / ne font rien (`src/app/lib/clavier.ts`).
+L'anneau de focus de la carte s'éteint au clic. Seules les touches qui mènent à la carte ou la déplacent (Tab, flèches, + et -) le rallument, jamais un raccourci.
+
+## Recherche
+
+`src/app/lib/recherche.ts`, sans accents, majuscules ni ponctuation. Dans l'ordre : nom exact, famille de stations, début du nom, début d'un mot, tous les mots.
+
+- Abréviations : st, ste, mt, bd, blvd, mtl, ndg, cdn. La saisie telle quelle compte aussi : « st » trouve encore « Stéphanie ».
+- « REM », « métro », « train » ou « station » donnent toutes les stations du réseau, par ordre alphabétique.
+- Le réseau et le secteur précisent un nom (« mcgill rem », « gare dorval »), seulement si aucun nom ne répond à lui seul.
+- « Effacer la recherche » reste atteignable au clavier et par un lecteur d'écran, liste ouverte comprise.
 
 ## Cadran
 
@@ -121,8 +132,9 @@ Le pointillé est l'axe du boulevard Saint-Laurent (303°), le « nord » des Mo
 
 Une rangée : lecture ou pause, l'heure et la date (le tout ouvre le calendrier), le ruban, le lien entre lumière et heure, les vitesses, « Maintenant ».
 Le ruban couvre 24 h de la date affichée. Ses couleurs sont calculées (`ciel` dans `src/app/lib/soleil.ts`) : nuit sous -9°, orangé à l'horizon, plein jour au-dessus de 8°.
-Sous lui, les heures réelles du lever et du coucher (centre du disque à -0,833°), et midi. Le soleil rond est le curseur : souris, doigt ou flèches.
+Sous lui, les heures réelles du lever et du coucher (centre du disque à -0,833°), et midi, qui s'efface s'il reste moins de 12 px entre deux heures. Le soleil rond est le curseur : souris, doigt ou flèches.
 « Maintenant » revient au direct, et son point est plein quand on y est. Le bouton soleil lie la lumière à l'heure. Changer l'heure ou la vitesse quitte le direct.
+Un lien partagé en pause montre 1x, la vitesse à laquelle la lecture reprendra.
 
 ## Mots
 

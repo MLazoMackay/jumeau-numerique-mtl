@@ -48,7 +48,7 @@ export function FicheSelection() {
         <dl className="mt-2.5">
           {lignes.map((l, i) => (
             <div key={`${l.label}${i}`} className="flex justify-between gap-4 border-t border-line py-1.75">
-              <dt className="shrink-0 text-ink-3">{l.label}</dt>
+              <dt className="max-w-[calc(100%-122px)] shrink-0 text-ink-3">{l.label}</dt>
               <dd className="text-right font-medium">{l.value}</dd>
             </div>
           ))}
