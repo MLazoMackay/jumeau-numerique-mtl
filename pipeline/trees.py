@@ -42,7 +42,7 @@ N = 2000  # cellules par tuile de 1 km
 M = 40  # marge empruntée aux tuiles voisines (20 m)
 INV, OSM, LIDAR = 0, 1, 2
 DECIDUOUS, CONIFER, COLUMNAR = (CLASSES["tree"][k] for k in ("deciduous", "conifer", "columnar"))
-VERSION = 6  # à incrémenter quand la détection change : force le recalcul des tuiles
+VERSION = 7  # à incrémenter quand la détection change : force le recalcul des tuiles
 PACK = 6  # idem pour l'étape 4
 
 # Réglages du détecteur, calés sur 38 tuiles du centre. Détecteur seul (sans germes) contre 28 062 troncs inventoriés
@@ -426,6 +426,7 @@ def detect(tx, ty, sig, known=True, p=P):
 
     # Arbres connus : position et essence de l'inventaire, taille mesurée
     k = len(ks)
+    base = top[:k], diam[:k], dens[:k], mean[:k] / np.maximum(top[:k], 1)
     hh, dd = eh.copy(), ed.copy()
     good = area[:k] > 1.0
     cap = np.where(inv["dhp"] > 0, 2 * eh + 2, 40)  # la couronne peut toucher une façade ou un voisin plus haut
@@ -452,9 +453,12 @@ def detect(tx, ty, sig, known=True, p=P):
     # Près d'un bâtiment, une forme très élancée est un coin de façade ou un mât
     ok &= (a[:, 9] < 0.3 * a[:, 0]) | (top < 2.6 * diam + 4)
     slim = mean / np.maximum(top, 1)
+    # Feuillus de l'inventaire mesurés dans la même tuile : ils disent à quoi ressemble un feuillu dans ce relevé
+    ref = good & (inv["src"][ks] == INV) & (inv["type"][ks] == DECIDUOUS) & (base[0] > 4)
+    cut = conifer_cut(conifer_score(*(v[ref] for v in base)), conifer_score(top, diam, dens, slim)[ok & (top > 4)])
     B = {
         "x": X0 + (bx[ok] + 0.5) * CELL, "y": Y0 + (by[ok] + 0.5) * CELL, "h": top[ok], "d": diam[ok] * 1.05,
-        "type": lidar_type(top, diam, dens, slim)[ok], "src": np.full(ok.sum(), LIDAR, "u1"), "sp": np.zeros(ok.sum(), "u2"), "dhp": np.zeros(ok.sum(), "u1"),
+        "type": lidar_type(top, diam, dens, slim, cut)[ok], "src": np.full(ok.sum(), LIDAR, "u1"), "sp": np.zeros(ok.sum(), "u2"), "dhp": np.zeros(ok.sum(), "u1"),
     }
     out = {c: np.concatenate([A[c], B[c]]) for c in A}
     if not known:
@@ -462,12 +466,26 @@ def detect(tx, ty, sig, known=True, p=P):
     return own(out, tx, ty)
 
 
-def lidar_type(h, d, dens, slim):
-    """Conifère probable : houppier dense en points (relevé sans feuilles) et effilé. Régression logistique calée sur
-    17 000 arbres inventoriés (aire sous la courbe 0,91) ; au seuil retenu, rappel 0,5 et 5 % de faux positifs."""
+def conifer_score(h, d, dens, slim):
+    """Ressemblance à un conifère : houppier dense en points et effilé. Régression logistique calée sur 17 000 arbres
+    inventoriés, relevé sans feuilles (aire sous la courbe 0,91)."""
     d, h = np.maximum(d, 0.5), np.maximum(h, 1)
-    s = 1.56 + 1.15 * dens + 2.87 * np.log(h / d) - 8.03 * slim - 0.125 * h
-    return np.where((s > 1.6) & (h > 4), CONIFER, DECIDUOUS).astype("u1")
+    return 1.56 + 1.15 * dens + 2.87 * np.log(h / d) - 8.03 * slim - 0.125 * h
+
+
+def conifer_cut(known, found):
+    """Seuil de la tuile. Au centre, 1,6 donne un rappel de 0,5 et 5 % de faux positifs. Mais une partie du relevé a été volée avec
+    des feuilles (Verdun, île des Soeurs) : tout y paraît dense. On remonte donc le seuil pour garder 5 % de faux positifs parmi les
+    feuillus inventoriés sur place ; sans inventaire, une part de conifères au-dessus du quart est ramenée à 12 %."""
+    if len(known) >= 40:
+        return max(1.6, float(np.quantile(known, 0.95)))
+    if len(found) >= 100 and (found > 1.6).mean() > 0.25:
+        return float(np.quantile(found, 0.88))
+    return 1.6
+
+
+def lidar_type(h, d, dens, slim, cut=1.6):
+    return np.where((conifer_score(h, d, dens, slim) > cut) & (h > 4), CONIFER, DECIDUOUS).astype("u1")
 
 
 def tile_mask(tx, ty):
