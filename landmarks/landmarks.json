@@ -1,0 +1,447 @@
+{
+ "attribution": "Codriver / 9570-6198 Québec inc. (CC BY 4.0), modèles simplifiés et recalés ; données géographiques © OpenStreetMap contributors",
+ "pas": 0.03125,
+ "classes": [
+  "pierre",
+  "pierre_grise",
+  "beton",
+  "brique",
+  "brique_pale",
+  "toit",
+  "ardoise",
+  "cuivre",
+  "verre",
+  "metal",
+  "acier",
+  "acier_vert",
+  "orange",
+  "or",
+  "rouge",
+  "chaussee",
+  "marquage",
+  "sentier",
+  "rail",
+  "sieges",
+  "lampe",
+  "hauban",
+  "bois",
+  "pelouse",
+  "tour"
+ ],
+ "landmarks": [
+  {
+   "id": "basilique-notre-dame",
+   "nom": "Basilique Notre-Dame",
+   "info": "Église néogothique de 1829, tours achevées en 1843.",
+   "genre": "monument",
+   "boite": [
+    368.1,
+    461.9,
+    17.3,
+    479.0,
+    545.6,
+    90.0
+   ],
+   "tri": [
+    29310,
+    2600
+   ]
+  },
+  {
+   "id": "biodome-de-montreal",
+   "nom": "Biodôme",
+   "info": "Vélodrome des Jeux de 1976, musée depuis 1992.",
+   "genre": "monument",
+   "boite": [
+    833.8,
+    6549.5,
+    23.4,
+    994.0,
+    6707.8,
+    52.7
+   ],
+   "tri": [
+    28321,
+    7913
+   ]
+  },
+  {
+   "id": "biosphere-montreal",
+   "nom": "Biosphère",
+   "info": "Richard Buckminster Fuller, pavillon des États-Unis à l'Expo 67. Sphère de 76 m.",
+   "genre": "monument",
+   "boite": [
+    2306.5,
+    1537.2,
+    11.7,
+    2382.7,
+    1618.9,
+    73.8
+   ],
+   "tri": [
+    53524,
+    10714
+   ]
+  },
+  {
+   "id": "casino-de-montreal",
+   "nom": "Casino de Montréal",
+   "info": "Anciens pavillons de la France et du Québec, Expo 67.",
+   "genre": "monument",
+   "boite": [
+    2723.4,
+    492.8,
+    7.5,
+    2869.6,
+    690.4,
+    60.0
+   ],
+   "tri": [
+    7612,
+    2720
+   ]
+  },
+  {
+   "id": "centre-bell",
+   "nom": "Centre Bell",
+   "info": "Aréna inauguré en 1996.",
+   "genre": "monument",
+   "boite": [
+    -696.7,
+    -510.7,
+    20.6,
+    -527.9,
+    -341.7,
+    66.0
+   ],
+   "tri": [
+    2122,
+    354
+   ]
+  },
+  {
+   "id": "croix-du-mont-royal",
+   "nom": "Croix du mont Royal",
+   "info": "Érigée en 1924. Treillis d'acier de 31 m, illuminé la nuit.",
+   "genre": "monument",
+   "boite": [
+    -2073.3,
+    989.4,
+    220.4,
+    -2064.1,
+    999.6,
+    253.4
+   ],
+   "tri": [
+    3274,
+    26
+   ]
+  },
+  {
+   "id": "grande-roue-montreal",
+   "nom": "Grande Roue de Montréal",
+   "info": "60 m, Vieux-Port, 2017.",
+   "genre": "monument",
+   "boite": [
+    984.4,
+    922.3,
+    10.4,
+    1011.6,
+    981.2,
+    71.9
+   ],
+   "tri": [
+    19656,
+    5782
+   ]
+  },
+  {
+   "id": "habitat-67",
+   "nom": "Habitat 67",
+   "info": "Moshe Safdie, 1967. 354 modules de béton.",
+   "genre": "monument",
+   "boite": [
+    1337.8,
+    -145.7,
+    12.0,
+    1426.2,
+    144.4,
+    55.3
+   ],
+   "tri": [
+    18530,
+    8014
+   ]
+  },
+  {
+   "id": "hotel-de-ville-de-montreal",
+   "nom": "Hôtel de ville",
+   "info": "Construit de 1872 à 1878, rebâti après l'incendie de 1922.",
+   "genre": "monument",
+   "boite": [
+    523.0,
+    949.9,
+    20.0,
+    605.6,
+    1038.6,
+    77.2
+   ],
+   "tri": [
+    9900,
+    3681
+   ]
+  },
+  {
+   "id": "marche-atwater",
+   "nom": "Marché Atwater",
+   "info": "Marché public art déco, 1933.",
+   "genre": "monument",
+   "boite": [
+    -1262.7,
+    -2331.5,
+    15.3,
+    -1150.7,
+    -2210.2,
+    63.7
+   ],
+   "tri": [
+    12984,
+    4110
+   ]
+  },
+  {
+   "id": "marche-bonsecours",
+   "nom": "Marché Bonsecours",
+   "info": "Inauguré en 1847.",
+   "genre": "monument",
+   "boite": [
+    738.9,
+    921.7,
+    12.8,
+    811.5,
+    1085.1,
+    68.0
+   ],
+   "tri": [
+    13067,
+    3029
+   ]
+  },
+  {
+   "id": "marie-reine-du-monde",
+   "nom": "Cathédrale Marie-Reine-du-Monde",
+   "info": "Consacrée en 1894, inspirée de Saint-Pierre de Rome.",
+   "genre": "monument",
+   "boite": [
+    -605.9,
+    -112.7,
+    30.4,
+    -491.7,
+    -18.9,
+    117.7
+   ],
+   "tri": [
+    8624,
+    3594
+   ]
+  },
+  {
+   "id": "orange-julep",
+   "nom": "Orange Julep",
+   "info": "Sphère de 1966 sur le boulevard Décarie.",
+   "genre": "monument",
+   "boite": [
+    -7462.9,
+    -467.3,
+    48.6,
+    -7444.6,
+    -448.9,
+    64.8
+   ],
+   "tri": [
+    9160,
+    2052
+   ]
+  },
+  {
+   "id": "oratoire-saint-joseph",
+   "nom": "Oratoire Saint-Joseph du Mont-Royal",
+   "info": "Basilique construite de 1924 à 1967.",
+   "genre": "monument",
+   "boite": [
+    -4471.8,
+    -933.7,
+    115.6,
+    -4263.0,
+    -767.1,
+    256.0
+   ],
+   "tri": [
+    8731,
+    4271
+   ]
+  },
+  {
+   "id": "place-ville-marie",
+   "nom": "Place Ville Marie",
+   "info": "Tour cruciforme de 188 m, I. M. Pei et Henry N. Cobb, 1962.",
+   "genre": "monument",
+   "boite": [
+    -684.8,
+    124.4,
+    32.2,
+    -500.9,
+    249.7,
+    226.0
+   ],
+   "tri": [
+    10562,
+    4724
+   ]
+  },
+  {
+   "id": "pont-honore-mercier",
+   "nom": "Pont Honoré-Mercier",
+   "info": "Ouvert en 1934, doublé en 1963.",
+   "genre": "pont",
+   "boite": [
+    -7952.9,
+    -10536.9,
+    17.5,
+    -7099.0,
+    -8700.5,
+    73.6
+   ],
+   "tri": [
+    73659,
+    26214
+   ]
+  },
+  {
+   "id": "pont-jacques-cartier",
+   "nom": "Pont Jacques-Cartier",
+   "info": "Pont cantilever ouvert en 1930.",
+   "genre": "pont",
+   "boite": [
+    540.5,
+    2164.6,
+    4.2,
+    3260.4,
+    2874.0,
+    114.6
+   ],
+   "tri": [
+    54585,
+    17762
+   ]
+  },
+  {
+   "id": "pont-papineau-leblanc",
+   "nom": "Pont Papineau-Leblanc",
+   "info": "Pont à haubans ouvert en 1969.",
+   "genre": "pont",
+   "boite": [
+    -8420.0,
+    8206.8,
+    16.1,
+    -8002.4,
+    8739.3,
+    68.3
+   ],
+   "tri": [
+    7800,
+    2400
+   ]
+  },
+  {
+   "id": "pont-victoria",
+   "nom": "Pont Victoria",
+   "info": "Premier pont sur le Saint-Laurent à Montréal, 1859.",
+   "genre": "pont",
+   "boite": [
+    1637.8,
+    -1347.5,
+    6.5,
+    3451.5,
+    -456.2,
+    51.0
+   ],
+   "tri": [
+    56974,
+    10296
+   ]
+  },
+  {
+   "id": "samuel-de-champlain",
+   "nom": "Pont Samuel-De Champlain",
+   "info": "Ouvert en 2019. 3,4 km, pylône de 168 m, corridor central du REM.",
+   "genre": "pont",
+   "boite": [
+    1968.5,
+    -3715.9,
+    8.3,
+    5434.2,
+    -3261.4,
+    182.2
+   ],
+   "tri": [
+    38588,
+    8444
+   ]
+  },
+  {
+   "id": "stade-olympique",
+   "nom": "Stade olympique",
+   "info": "Roger Taillibert, 1976. Tour inclinée de 165 m.",
+   "genre": "monument",
+   "boite": [
+    640.2,
+    6288.9,
+    22.0,
+    896.3,
+    6756.9,
+    197.0
+   ],
+   "tri": [
+    21953,
+    9435
+   ]
+  },
+  {
+   "id": "tour-1000-de-la-gauchetiere",
+   "nom": "1000, rue De La Gauchetière",
+   "info": "Tour de 205 m, 51 étages, 1992.",
+   "genre": "monument",
+   "boite": [
+    -440.8,
+    -248.3,
+    17.6,
+    -312.8,
+    -129.5,
+    232.0
+   ],
+   "tri": [
+    27862,
+    10396
+   ]
+  },
+  {
+   "id": "tour-de-l-horloge",
+   "nom": "Tour de l'Horloge",
+   "info": "Quai de l'Horloge, 1922. 45 m.",
+   "genre": "monument",
+   "boite": [
+    1206.6,
+    1364.9,
+    12.5,
+    1234.2,
+    1375.7,
+    56.9
+   ],
+   "tri": [
+    3958,
+    1850
+   ]
+  }
+ ]
+}
