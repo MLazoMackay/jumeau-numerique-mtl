@@ -60,6 +60,8 @@ export interface Selection {
 
 export interface LiveState {
   ready: boolean
+  /** le réseau ne livre pas les fichiers de démarrage ; le moteur les redemande */
+  coupure: boolean
   loading: number
   fps: number
   heading: number
@@ -100,7 +102,7 @@ export const useApp = create<AppState>()((set) => ({
   view: DEFAULT_VIEW,
   transit: { modes: { metro: true, bus: false, rem: true, train: true }, suburbanBuses: true, tracks: true, stops: true, follow: null },
   clock: { live: true, playing: true, speed: 1, now: Date.now() },
-  live: { ready: false, loading: 0, fps: 60, heading: 0, pitch: 55, distance: 1800, place: '', counts: { metro: 0, bus: 0, rem: 0, train: 0 }, dark: false, selection: null },
+  live: { ready: false, coupure: false, loading: 0, fps: 60, heading: 0, pitch: 55, distance: 1800, place: '', counts: { metro: 0, bus: 0, rem: 0, train: 0 }, dark: false, selection: null },
   ui: { panel: 'vue', dernier: 'vue', theme: 'auto' },
   setView: (p) => set((s) => ({ view: { ...s.view, ...p } })),
   setTransit: (p) => set((s) => ({ transit: { ...s.transit, ...p } })),

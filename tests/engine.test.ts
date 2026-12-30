@@ -7,6 +7,7 @@ import { slopes } from '../src/engine/layers/ground/material'
 import { CityShadow } from '../src/engine/lighting/CityShadow'
 import { shared } from '../src/engine/lighting/Lighting'
 import { Terrain } from '../src/engine/terrain'
+import { Coupure } from '../src/engine/tiles/codec'
 import { ANNULE, TileLoader } from '../src/engine/tiles/loader'
 import { rank, TileLayer, type TileLayerOptions } from '../src/engine/tiles/TileLayer'
 import type { Frame } from '../src/engine/types'
@@ -18,10 +19,16 @@ afterEach(() => {
 
 describe('file de téléchargement', () => {
   const sent: { id: number; url: string }[] = []
+  const workers: { onerror?: () => void }[] = []
   beforeEach(() => {
     sent.length = 0
     vi.stubGlobal('document', { baseURI: 'http://carte/' })
+    workers.length = 0
     vi.stubGlobal('Worker', class {
+      onerror?: () => void
+      constructor() {
+        workers.push(this)
+      }
       postMessage(m: { id: number; url: string }) {
         sent.push(m)
       }
@@ -43,6 +50,18 @@ describe('file de téléchargement', () => {
     l.cancel(c.id) // déjà partie : sans effet
     expect(l.pending).toBe(2)
   })
+  it('remplace un travailleur dont le script n\'est pas arrivé, et lui redonne ses demandes', () => {
+    vi.useFakeTimers()
+    const l = new TileLoader(2, 1)
+    for (const u of ['a', 'b', 'c']) l.request(u, 0)
+    l.pump()
+    workers[0].onerror!()
+    vi.advanceTimersByTime(3500)
+    vi.useRealTimers()
+    expect(workers).toHaveLength(3)
+    expect(sent.map((m) => m.url.slice(-1))).toEqual(['a', 'b', 'a'])
+    expect(l.pending).toBe(3)
+  })
 })
 
 describe('adresse des données', () => {
@@ -51,6 +70,17 @@ describe('adresse des données', () => {
     vi.resetModules()
     return (await import('../src/engine/tiles/codec')).fetchData
   }
+  it('distingue une coupure, à retenter, d\'une absence', async () => {
+    const lire = await load()
+    const { Coupure } = await import('../src/engine/tiles/codec') // celle du module que load() vient de relire
+    const cut = new ReadableStream({ start: (c) => c.error(new TypeError('network error')) })
+    for (const f of [() => Promise.reject(new TypeError('Failed to fetch')), async () => new Response('x', { status: 503 }), async () => new Response(cut)]) {
+      vi.stubGlobal('fetch', f)
+      await expect(lire('./data/a.json')).rejects.toBeInstanceOf(Coupure)
+    }
+    vi.stubGlobal('fetch', async () => new Response('x', { status: 404 }))
+    expect((await lire('./data/a.json')).status).toBe(404)
+  })
   it('en développement, demande le fichier tel quel', async () => {
     vi.stubEnv('VITE_DONNEES', undefined)
     const f = vi.fn(async (_u: string, _o: RequestInit) => new Response('x'))
@@ -254,6 +284,32 @@ describe('clavier et boutons de zoom', () => {
     rig.flyTo({ distance: 1000 })
     rig.zoomBy(0.6)
     expect(rig.goal.distance).toBeCloseTo(600, 6)
+  })
+})
+
+describe('démarrage', () => {
+  it('redemande ce que le réseau n\'a pas livré, le signale, et n\'insiste pas sur un fichier illisible', async () => {
+    vi.useFakeTimers()
+    const logs = [vi.spyOn(console, 'warn'), vi.spyOn(console, 'error')].map((s) => s.mockImplementation(() => undefined))
+    const e = { over: false, cut: new Set<string>() }
+    const persist = (name: string, f: () => Promise<void>) => (Engine.prototype as unknown as { persist(n: string, f: () => Promise<void>): Promise<void> }).persist.call(e, name, f)
+    const cut = () => useApp.getState().live.coupure
+    let up = false
+    const a = vi.fn(async () => {
+      if (!up) throw new Coupure('a')
+    })
+    const b = vi.fn(async () => {
+      throw new Error('illisible')
+    })
+    const done = Promise.all([persist('a', a), persist('b', b)])
+    await vi.advanceTimersByTimeAsync(3500) // essais à 0, 1 et 3 s
+    expect([a.mock.calls.length, b.mock.calls.length, cut()]).toEqual([3, 1, true])
+    up = true
+    await vi.advanceTimersByTimeAsync(4000)
+    await done
+    expect([a.mock.calls.length, cut()]).toEqual([4, false])
+    vi.useRealTimers()
+    for (const l of logs) l.mockRestore()
   })
 })
 

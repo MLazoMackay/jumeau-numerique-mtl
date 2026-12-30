@@ -1,4 +1,5 @@
 import type { Engine } from '../Engine'
+import { Coupure } from '../tiles/codec'
 import type { Layer } from '../types'
 
 /** Ordre d'ajout des couches. Une couche = un dossier dont index.ts exporte la classe par défaut. */
@@ -19,12 +20,11 @@ export async function registerLayers(engine: Engine) {
     Object.entries(LAYERS)
       .filter(([id]) => !only || only.includes(id))
       .map(async ([id, load]) => {
-        try {
-          return new (await load()).default()
-        } catch (e) {
-          console.error(`Couche ${id}`, e)
-          return null
-        }
+        let layer: Layer | undefined
+        // Un script non livré se redemande aussi. Certains navigateurs gardent l'échec en mémoire : on n'insiste pas sans fin.
+        const read = () => load().catch((e: Error) => Promise.reject(/import/i.test(e.message) ? new Coupure(e.message) : e))
+        await engine.persist(`Couche ${id}`, async () => void (layer = new (await read()).default()), 5)
+        return layer
       }),
   )
   for (const l of found) if (l) engine.add(l)

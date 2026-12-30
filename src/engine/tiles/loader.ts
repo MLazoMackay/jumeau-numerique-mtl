@@ -7,6 +7,8 @@ interface Job {
   id: number
   url: string
   priority: number
+  /** rang du travailleur qui la traite */
+  worker?: number
   resolve: (d: TileData) => void
   reject: (e: Error) => void
 }
@@ -18,15 +20,27 @@ export class TileLoader {
   private queue = new Map<number, Job>()
   private active = new Map<number, Job>()
   private seq = 0
+  private over = false
   constructor(
     count = Math.min(4, Math.max(2, (navigator.hardwareConcurrency || 4) - 2)),
     private perWorker = 12,
   ) {
     for (let i = 0; i < count; i++) {
-      const w = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
-      w.onmessage = (e: MessageEvent<{ id: number; data?: TileData; error?: string }>) => this.done(i, e.data)
-      this.workers.push(w)
+      this.start(i)
       this.load.push(0)
+    }
+  }
+  private start(i: number) {
+    const w = (this.workers[i] = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' }))
+    w.onmessage = (e: MessageEvent<{ id: number; data?: TileData; error?: string }>) => this.done(i, e.data)
+    // Script non livré, faute de réseau : ce travailleur ne répondra jamais, un autre reprend ses demandes
+    w.onerror = () => {
+      w.terminate()
+      setTimeout(() => {
+        if (this.over) return
+        this.start(i)
+        for (const j of this.active.values()) if (j.worker === i) this.workers[i].postMessage({ id: j.id, url: j.url })
+      }, 3000)
     }
   }
   get pending() {
@@ -58,6 +72,7 @@ export class TileLoader {
       if (!best) return
       this.queue.delete(best.id)
       this.active.set(best.id, best)
+      best.worker = w
       this.load[w]++
       this.workers[w].postMessage({ id: best.id, url: best.url })
     }
@@ -73,6 +88,7 @@ export class TileLoader {
     this.pump()
   }
   dispose() {
+    this.over = true
     this.workers.forEach((w) => w.terminate())
   }
 }

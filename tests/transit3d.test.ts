@@ -3,7 +3,8 @@ import { gunzipSync } from 'node:zlib'
 import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
 import { foot, stationSpots, trimWay } from '../src/engine/layers/transit/align'
-import { chance, CONSISTS, consistFor } from '../src/engine/layers/transit/fleet'
+import { type Car, chance, CONSISTS, consistFor } from '../src/engine/layers/transit/fleet'
+import { Fleet } from '../src/engine/layers/transit'
 import { ARTIC, AZUR, BUILD, BUS, type CarKind, EXO, MR73, REM } from '../src/engine/layers/transit/geometry'
 import { hhmm, lineName, stationInfo, tripOf, vehicleId } from '../src/engine/layers/transit/info'
 import { Coverage } from '../src/engine/layers/transit/lines'
@@ -71,6 +72,22 @@ describe('tracés', () => {
 })
 
 describe('véhicules', () => {
+  it('n\'annonce une ombre à refaire que si une voiture bouge, change de taille, apparaît ou disparaît', () => {
+    const f = new Fleet('bus', 4, false)
+    const image = (...cars: [x: number, k: number][]) => {
+      f.begin()
+      for (const [x, k] of cars) f.push(x, 30, -7.3, 1, 0, 0, k, k, k, { variant: 0, light: 0 } as Car, 1, 0, 0)
+      f.commit(true, false)
+      return f.moved
+    }
+    expect(image([10.1, 1], [50, 1])).toBe(true)
+    expect(image([10.1, 1], [50, 1])).toBe(false)
+    expect(image([10.1, 1], [50.01, 1])).toBe(true)
+    expect(image([10.1, 1.1], [50.01, 1])).toBe(true)
+    expect(image([10.1, 1.1])).toBe(true)
+    expect(image([10.1, 1.1])).toBe(false)
+    expect([image(), image()]).toEqual([true, false])
+  })
   it('a les longueurs réelles', () => {
     const [azur, mr9, mr6, rem2, rem4, exo] = CONSISTS.map((c) => c.length)
     expect(azur).toBeGreaterThan(150)
@@ -141,17 +158,19 @@ describe('fiches', () => {
     const tt = await rail()
     const { boards } = JSON.parse(readFileSync('tests/transit_fixture.json', 'utf8')) as { boards: { station: string; time: string; ms: number; next: Record<string, number[]> }[] }
     const none = { metro: false, bus: false, rem: false, train: false }
+    /** sans les traits d'union : le code et les données sont publiés séparément, une retouche typographique ne doit pas arrêter la publication */
+    const plain = (s: string) => s.replace(/[\s\u2013-]+/g, ' ')
     for (const b of boards) {
       const st = tt.stations.find((x) => x.name === b.station)!
       // 'mode|ligne|destination' -> destination telle qu'affichée ; les branches qui vont au même endroit sont réunies
       const want = new Map<string, number[]>()
       for (const [k, t] of Object.entries(b.next)) {
-        const to = k.split('|')[2].replace(/^A\d - |^Station /g, '').replace(/ -Zone B$/, '').replace('Longueuil-Université de Sherbrooke', 'Longueuil\u2013Université-de-Sherbrooke')
+        const to = plain(k.split('|')[2].replace(/^A\d - |^Station /g, '').replace(/ -Zone B$/, ''))
         want.set(`Vers ${to}`, [...(want.get(`Vers ${to}`) ?? []), ...t])
       }
       const card = stationInfo(tt, st, tt.at(b.ms, none, false), b.ms)
       expect(card.lines[0].label, b.station).toMatch(/^Lignes?$/)
-      expect(new Map(card.lines.slice(1).map((l) => [l.label, l.value])), `${b.station} ${b.time}`).toEqual(
+      expect(new Map(card.lines.slice(1).map((l) => [plain(l.label), l.value])), `${b.station} ${b.time}`).toEqual(
         new Map([...want].map(([k, t]) => [k, t.sort((x, y) => x - y).slice(0, 2).map(hhmm).join(', ')])),
       )
     }
@@ -172,8 +191,9 @@ describe('stations et terminus', () => {
     expect(new Set(spots.map((x) => x.station)).size).toBe(tt.stations.length)
     // Chaque repère est au milieu des voies de ses lignes, même là où deux lignes se croisent
     for (const x of spots.filter((q) => q.modes[0] === 'metro')) for (const l of x.lines.filter((q) => tt.lines[q].mode === 'metro')) {
-      const d = tt.tracks('metro').filter((i) => tt.path(i).line === l).map((i) => foot(way(i), x.x, x.y).d)
-      expect(Math.min(...d), name(x.station)).toBeLessThan(8)
+      const near = tt.tracks('metro').filter((i) => tt.path(i).line === l).map((i) => foot(way(i), x.x, x.y)).filter((f) => f.d < 30)
+      const off = near.map((f) => (f.x - x.x) * near[0].nx + (f.y - x.y) * near[0].ny)
+      expect(Math.abs(Math.min(...off) + Math.max(...off)) / 2, name(x.station)).toBeLessThan(0.5)
     }
     const at = (n: string) => spots.filter((x) => name(x.station) === n)
     expect(at('Jean-Talon')).toHaveLength(1)

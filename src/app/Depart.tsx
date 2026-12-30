@@ -5,6 +5,7 @@ import { useApp } from '../state/store'
 export function Depart() {
   const pret = useApp((s) => s.live.ready)
   const calme = useApp((s) => s.live.loading < 6)
+  const coupure = useApp((s) => s.live.coupure)
   const [phase, setPhase] = useState<'attente' | 'fondu' | 'fini'>('attente')
   useEffect(() => {
     if (!pret || phase !== 'attente') return
@@ -27,7 +28,7 @@ export function Depart() {
           <circle r="6" className="course fill-sun stroke-ink" strokeWidth="1.25" />
         </svg>
         <p className="mt-5 text-title font-semibold">Jumeau de Montréal</p>
-        <p className="mt-0.5 text-ink-2">Chargement de la carte</p>
+        <p className="mt-0.5 text-ink-2">{coupure ? 'Connexion interrompue, nouvel essai en cours' : 'Chargement de la carte'}</p>
       </div>
     </div>
   )

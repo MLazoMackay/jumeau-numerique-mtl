@@ -134,6 +134,8 @@ export default class LabelsLayer implements Layer, LabelsApi {
   async init(engine: Engine) {
     this.engine = engine
     this.object.name = 'labels'
+    const json = <T>(f: string) => fetchData(`${engine.dataUrl}/labels/${f}`).then((r) => (r.ok ? (r.json() as Promise<T>) : Promise.reject(new Error(`${f} : ${r.status}`))))
+    const [m, lieux, lim] = await Promise.all([json<Manifest>('manifest.json'), json<Lieu[]>('lieux.json'), json<LimitesFile>('limites.json'), this.atlas.load()])
     const q = new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]), 3)
     this.geo.setAttribute('position', q)
     this.geo.setIndex([0, 1, 2, 0, 2, 3])
@@ -155,8 +157,6 @@ export default class LabelsLayer implements Layer, LabelsApi {
       this.meshes.push(mesh)
       this.object.add(mesh)
     })
-    const json = <T>(f: string) => fetchData(`${engine.dataUrl}/labels/${f}`).then((r) => (r.ok ? (r.json() as Promise<T>) : Promise.reject(new Error(`${f} : ${r.status}`))))
-    const [m, lieux, lim] = await Promise.all([json<Manifest>('manifest.json'), json<Lieu[]>('lieux.json'), json<LimitesFile>('limites.json'), this.atlas.load()])
     this.limites = new Limites(lim)
     this.lieux = lieuxBatch(lieux, this.atlas)
     for (const l of m.levels) {

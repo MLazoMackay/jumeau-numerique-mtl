@@ -30,8 +30,11 @@ const SEEN = 10
 const smooth = THREE.MathUtils.smoothstep
 
 /** Instances d'une voiture : `under` = vue à travers le sol. */
-class Fleet {
+export class Fleet {
   n = 0
+  /** vrai si une voiture a changé de place ou de taille depuis l'image précédente, est apparue ou a disparu */
+  moved = false
+  private was = 0
   readonly meshes: THREE.InstancedMesh[]
   private inst: THREE.InstancedBufferAttribute
   private line: THREE.InstancedBufferAttribute
@@ -58,12 +61,21 @@ class Fleet {
     for (const m of this.meshes) m.instanceMatrix = this.matrix
   }
 
+  begin() {
+    this.was = this.n
+    this.n = 0
+    this.moved = false
+  }
+
   /** Pose une voiture : centre, axe avant unitaire, échelles. */
   push(x: number, y: number, z: number, fx: number, fy: number, fz: number, sx: number, sy: number, sz: number, car: Car, alpha: number, seed: number, rgb: number) {
     if (this.n >= this.cap) return
     const i = this.n++
     const M = this.matrix.array
     const o = i * 16
+    const px = M[o + 12]
+    const pz = M[o + 14]
+    const ps = M[o + 5]
     // X = haut x avant (horizontal), Y = avant x X
     const h = Math.hypot(fx, fz) || 1
     const xx = fz / h
@@ -84,6 +96,7 @@ class Fleet {
     M[o + 13] = y
     M[o + 14] = z
     M[o + 15] = 1
+    if (M[o + 12] !== px || M[o + 14] !== pz || M[o + 5] !== ps) this.moved = true
     const a = i * 4
     const I = this.inst.array
     I[a] = car.variant
@@ -97,6 +110,7 @@ class Fleet {
   }
 
   commit(cast: boolean, warm: boolean) {
+    if (this.n !== this.was) this.moved = true
     const at = [this.matrix, this.inst, this.line]
     for (const m of this.meshes) {
       m.visible = this.n > 0 || warm
@@ -171,10 +185,10 @@ export default class TransitLayer implements Layer {
   async init(engine: Engine) {
     this.engine = engine
     this.object.name = 'transit'
-    this.follow = new Follow(engine)
-    this.follow.onStop = () => useApp.getState().setTransit({ follow: null })
     const tt = await loadTimetable(engine.dataUrl)
     await engine.relief // tracés et repères de stations sont posés au sol une fois pour toutes
+    this.follow = new Follow(engine)
+    this.follow.onStop = () => useApp.getState().setTransit({ follow: null })
     this.rgb = tt.lines.map((l) => parseInt(l.color.slice(1), 16))
     this.timetable = tt
     this.spots = stationSpots(tt, (i) => this.way(i))
@@ -258,8 +272,8 @@ export default class TransitLayer implements Layer {
     this.lines.update(tr.modes, tr.suburbanBuses, tr.tracks, f.distance, f.dt, this.budget, this.spend)
 
     const fr = (this.frame = tt.at(f.simTime, tr.modes, tr.suburbanBuses))
-    for (const x of this.fleets.values()) x.n = 0
-    for (const x of this.ghosts.values()) x.n = 0
+    for (const x of this.fleets.values()) x.begin()
+    for (const x of this.ghosts.values()) x.begin()
     this.pills.n = 0
     this.seenN = 0
     const D = f.distance
@@ -296,12 +310,14 @@ export default class TransitLayer implements Layer {
     const { warm } = engine
     const before = this.casting
     this.casting = false
+    let moved = false
     for (const x of this.fleets.values()) {
       x.commit(cast, warm)
       if (cast && x.n) this.casting = true
+      if (x.moved) moved = true
     }
-    // Une image de plus après le dernier véhicule : sinon son ombre resterait au sol
-    this.moving = this.casting || before
+    // Horloge en pause, les ombres restent bonnes. Après le dernier véhicule, une image de plus efface la sienne.
+    this.moving = this.casting ? moved || !before : before
     for (const x of this.ghosts.values()) x.commit(false, warm)
     this.pills.commit()
     this.stats.vehicles = this.seenN

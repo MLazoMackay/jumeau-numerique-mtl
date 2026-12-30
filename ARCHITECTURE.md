@@ -66,8 +66,12 @@ elle lit les uniformes `shared` pour suivre les ambiances (jour, aube, coucher, 
 
 `src/engine/types.ts` : `Layer { id, object, version?, moving?, init?, update?, pending?, pick?, dispose? }`, enregistrée dans `src/engine/layers/index.ts`.
 Les `init()` partent ensemble, avant que le relief soit lu : attendre `engine.relief` avant tout appel à `engine.terrain.at`.
+Si le réseau lâche (`Coupure`, `codec.ts`), le moteur rappelle `init()` après 1, 2, 4, puis 8 s jusqu'à ce qu'elle passe (`persist`) : elle ne
+crée donc rien avant d'avoir lu ses fichiers. Une absence ou un fichier illisible est définitif. Une seule couche en panne ne retient pas la
+carte plus de 10 s : elle s'y ajoute à son arrivée.
 Ombres et occlusion ne sont refaites que si la caméra, le soleil, un réglage de vue ou la géométrie changent. Une couche annonce donc toute
-géométrie fixe montrée ou cachée par `version++` (`TileLayer` s'en charge) et des ombres qui bougent seules par `moving`.
+géométrie fixe montrée ou cachée par `version++` (`TileLayer` s'en charge) et des ombres qui bougent seules par `moving`, vrai seulement les images où elles
+ont bougé : horloge en pause et caméra immobile, rien n'est refait.
 Chauffe : au démarrage, une image est dessinée avec `engine.warm` ; un modèle qui n'apparaît que plus tard s'y montre à vide, sinon son
 programme se compile en plein zoom.
 Clic : une couche peut offrir `pick()` ; le moteur garde le résultat le plus proche, l'écarte si le relief le cache, et le publie dans
@@ -75,6 +79,7 @@ Clic : une couche peut offrir `pick()` ; le moteur garde le résultat le plus pr
 Transport : `src/engine/transit/types.ts` sépare l'horaire compilé (`TimetableApi`) du rendu 3D. Étiquettes : `src/engine/layers/labels/types.ts`.
 Stations : `layers/transit/align.ts` calcule leurs repères (`Spot`), au centre des voies, là où les rames s'arrêtent. Les coordonnées
 publiées ne servent que si aucun quai n'est connu. Une correspondance a plusieurs repères si ses lignes ne se touchent pas, mais un seul nom.
+Si deux lignes se croisent, leur repère est au croisement des milieux de voies.
 Au terminus, `trimWay` arrête le trait exactement au repère.
 Règles : matériaux partagés, aucune allocation par image, respect de `engine.view` et `engine.detail`, ombres portées seulement si utiles.
 

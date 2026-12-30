@@ -5,6 +5,7 @@ import { AmbientOcclusion } from './lighting/AmbientOcclusion'
 import { Lighting, shared } from './lighting/Lighting'
 import { Sky } from './lighting/Sky'
 import { Terrain } from './terrain'
+import { Coupure } from './tiles/codec'
 import { TileLoader } from './tiles/loader'
 import type { Frame, Layer } from './types'
 
@@ -16,6 +17,7 @@ export const QUALITY = {
 } as const
 
 const lens = new THREE.Vector4()
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 /** Temps simulé gagné en une image de `real` ms : au plus une seconde réelle, sinon un onglet resté caché une heure avancerait la date de 12 jours à 300x. */
 export const elapsed = (real: number, speed: number) => Math.min(real, 1000) * speed
@@ -88,6 +90,8 @@ export class Engine {
   /** vrai pendant l'unique image de chauffe : les couches montrent leurs modèles vides pour compiler leurs programmes */
   warm = false
   private over = false
+  /** relief ou couches dont les fichiers de démarrage manquent encore, faute de réseau */
+  private cut = new Set<string>()
   /** état des dernières ombres et de la dernière occlusion calculées ; `lens` : projection, décalage dû aux panneaux compris */
   private drawn = { view: null as ViewState | null, version: 0, near: false, lens: new THREE.Vector4(), pos: new THREE.Vector3(), quat: new THREE.Quaternion(), sun: new THREE.Vector3() }
 
@@ -102,19 +106,47 @@ export class Engine {
   }
 
   async start() {
-    this.relief = this.terrain.load(this.dataUrl).catch((e) => console.warn('Relief indisponible', e))
-    const inits = Promise.all(this.layers.map(async (l) => l.init?.(this)).map((p, i) => p.catch((e) => console.error(`Couche ${this.layers[i].id}`, e))))
+    this.relief = this.persist('Relief', () => this.terrain.load(this.dataUrl))
+    let waiting = true
+    const inits = Promise.all(this.layers.map((l) => this.persist(`Couche ${l.id}`, () => l.init?.(this)))).then(() => void (waiting = false))
     await this.relief // la première image attend le relief : sinon la caméra sauterait quand il arrive
     if (this.over) return
     this.rig.snapGround()
     this.last = performance.now()
     this.raf = requestAnimationFrame(this.tick)
-    await inits
-    await this.renderer.compileAsync(this.scene, this.rig.camera)
+    // Un fichier qui n'arrive toujours pas ne retient pas les autres couches : la sienne s'ajoutera plus tard. Sans aucune couche, on attend.
+    do await Promise.race([inits, sleep(10_000)])
+    while (waiting && !this.over && (!this.cut.size || this.cut.size === this.layers.length))
+    await this.prepare()
     if (this.over) return
-    this.warmUp()
     this.ready = true
     useApp.getState().setLive({ ready: true })
+    if (waiting) void inits.then(() => this.prepare())
+  }
+
+  /** Lit des fichiers de démarrage, autant de fois qu'il le faut si le réseau est coupé. Toute autre erreur est définitive. */
+  async persist(name: string, load: () => Promise<void> | void, tries = Infinity) {
+    for (let wait = 1000; !this.over; wait = Math.min(8000, wait * 2)) {
+      try {
+        await load()
+        break
+      } catch (e) {
+        if (!(e instanceof Coupure) || !--tries) {
+          console.error(name, e)
+          break
+        }
+        console.warn(`${name} : nouvel essai dans ${wait / 1000} s`, e.message)
+        this.cut.add(name)
+        useApp.getState().setLive({ coupure: true })
+      }
+      await sleep(wait)
+    }
+    if (this.cut.delete(name)) useApp.getState().setLive({ coupure: this.cut.size > 0 })
+  }
+
+  private async prepare() {
+    await this.renderer.compileAsync(this.scene, this.rig.camera)
+    if (!this.over) this.warmUp()
   }
 
   /** Une image où tout ce qui peut apparaître est dessiné une fois, à vide : aucun programme ne se compile ensuite en plein zoom. */

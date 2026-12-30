@@ -45,6 +45,28 @@ const atEnd = (w: Way, f: Foot) => f.s < 1 || f.s > w.S[w.n - 1] - 1
 
 interface Axis { mode: TransitMode; lines: number[]; x: number; y: number; tx: number; ty: number }
 
+/** Voies d'une ligne qui passent au droit d'un point. */
+const feet = (tt: Timetable, way: Ways, mode: TransitMode, lines: number[], x: number, y: number) =>
+  tt.tracks(mode).filter((i) => mode !== 'metro' || lines.includes(tt.path(i).line)).flatMap((i) => {
+    const f = foot(way(i), x, y)
+    return f.d > 30 || atEnd(way(i), f) ? [] : [f]
+  })
+
+/** Milieu des voies d'une ligne au droit de (x, y), en travers de la direction (tx, ty). */
+function centre(tt: Timetable, way: Ways, mode: TransitMode, lines: number[], x: number, y: number, tx: number, ty: number): Axis {
+  const off = feet(tt, way, mode, lines, x, y).map((f) => (f.x - x) * ty - (f.y - y) * tx)
+  const m = off.length ? (Math.min(...off) + Math.max(...off)) / 2 : 0
+  return { mode, lines, x: x + ty * m, y: y - tx * m, tx, ty }
+}
+
+/** Croisement de deux axes, ou rien s'ils sont presque parallèles. `k` : distance le long du premier. */
+function cross(a: Axis, b: Axis) {
+  const det = a.tx * b.ty - a.ty * b.tx
+  if (Math.abs(det) < 0.3) return undefined
+  const k = ((b.x - a.x) * b.ty - (b.y - a.y) * b.tx) / det
+  return { k, x: a.x + a.tx * k, y: a.y + a.ty * k }
+}
+
 /** Axe d'une ligne à une station : milieu de ses voies au droit du milieu des quais. */
 function axis(tt: Timetable, way: Ways, mode: TransitMode, lines: number[], stops: { x: number; y: number; heading: number }[]): Axis {
   let x = 0, y = 0, c = 0, s = 0
@@ -56,18 +78,7 @@ function axis(tt: Timetable, way: Ways, mode: TransitMode, lines: number[], stop
   }
   // Les deux sens d'une voie comptent pour la même direction : moyenne sur l'angle double
   const h = Math.atan2(s, c) / 2
-  const tx = Math.sin(h)
-  const ty = Math.cos(h)
-  const off: number[] = []
-  for (const i of tt.tracks(mode)) {
-    if (mode === 'metro' && !lines.includes(tt.path(i).line)) continue
-    const f = foot(way(i), x, y)
-    if (f.d > 30 || atEnd(way(i), f)) continue
-    const o = (f.x - x) * ty - (f.y - y) * tx
-    if (!off.some((v) => Math.abs(v - o) < 1)) off.push(o)
-  }
-  const m = off.length ? (Math.min(...off) + Math.max(...off)) / 2 : 0
-  return { mode, lines, x: x + ty * m, y: y - tx * m, tx, ty }
+  return centre(tt, way, mode, lines, x, y, Math.sin(h), Math.cos(h))
 }
 const across = (a: Axis, x: number, y: number) => Math.abs((x - a.x) * a.ty - (y - a.y) * a.tx)
 
@@ -87,16 +98,19 @@ export function stationSpots(tt: Timetable, way: Ways): Spot[] {
     const out: (Spot & { axes: Axis[] })[] = []
     for (const a of axes) {
       const join = out.find((o) => {
-        if (across(a, o.x, o.y) < SAME && Math.hypot(a.x - o.x, a.y - o.y) < CROSS) return true
         const b = o.axes[0]
-        const det = a.tx * b.ty - a.ty * b.tx
-        if (o.axes.length > 1 || Math.abs(det) < 0.3) return false
-        const k = ((b.x - a.x) * b.ty - (b.y - a.y) * b.tx) / det
-        const x = a.x + a.tx * k
-        const y = a.y + a.ty * k
-        if (Math.abs(k) > CROSS || Math.hypot(x - b.x, y - b.y) > CROSS) return false
-        o.x = x
-        o.y = y
+        let c = o.axes.length > 1 ? undefined : cross(a, b)
+        if (!c || Math.abs(c.k) > CROSS || Math.hypot(c.x - b.x, c.y - b.y) > CROSS) return across(a, o.x, o.y) < SAME && Math.hypot(a.x - o.x, a.y - o.y) < CROSS
+        // Les voies tournent entre les quais et le croisement : on relève les deux axes sur place
+        for (let i = 0; i < 3 && c; i++) {
+          o.x = c.x
+          o.y = c.y
+          const [p, q] = [a, b].map((l) => {
+            const f = feet(tt, way, l.mode, l.lines, o.x, o.y).sort((u, v) => u.d - v.d)[0]
+            return f ? centre(tt, way, l.mode, l.lines, o.x, o.y, f.ny, -f.nx) : l
+          })
+          c = cross(p, q)
+        }
         return true
       })
       if (!join) {

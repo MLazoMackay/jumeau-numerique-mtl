@@ -119,11 +119,11 @@ export default class TreesLayer extends TileLayer {
   }
 
   override async init(engine: Engine) {
+    await super.init(engine)
     const calm = matchMedia('(prefers-reduced-motion: reduce)')
     const wind = () => (treeUniforms.uWind.value = calm.matches ? 0 : 1)
     calm.addEventListener('change', wind)
     wind()
-    await super.init(engine)
   }
 
   override update(f: Frame) {

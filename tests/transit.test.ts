@@ -10,6 +10,8 @@ import type { TransitMode } from '../src/state/store'
 /** Compare l'horaire compilé aux GTFS bruts (tests/transit_fixture.json, produit par tests/make_transit_fixture.py).
  * TRANSIT_DATA : autre dossier de données (avec / final), pour vérifier un essai avant de publier. */
 const DATA = process.env.TRANSIT_DATA ?? 'public/data/transit/'
+/** Nom sans ses traits d'union : le code et les données sont publiés séparément, une retouche typographique ne doit pas arrêter la publication. */
+const plain = (s: string) => s.replace(/[\s\u2013-]+/g, ' ')
 interface Sample {
   agency: string
   mode: TransitMode
@@ -224,8 +226,7 @@ describe.skipIf(!existsSync(`${DATA}couronne.bin`))('horaire compilé et GTFS br
 
   it('annonce les prochains départs d\'une station, trajets à venir compris', () => {
     // même nom d'affichage que pipeline/transit/gtfs.py (station_name)
-    const bare = (s: string) => s.replace(/^Station /, '').replace(/\s*(-\s*)?\b(quai|zone)\b.*$/i, '')
-      .replace('Longueuil-Université de Sherbrooke', 'Longueuil\u2013Université-de-Sherbrooke')
+    const bare = (s: string) => plain(s.replace(/^Station /, '').replace(/\s*(-\s*)?\b(quai|zone)\b.*$/i, ''))
     let waiting = 0
     for (const b of fx.boards) {
       const st = t.stations.find((s) => s.name === b.station)!
@@ -241,7 +242,7 @@ describe.skipIf(!existsSync(`${DATA}couronne.bin`))('horaire compilé et GTFS br
         if (!d.running) expect(f.trip.subarray(0, f.count).indexOf(d.trip)).toBe(-1)
         // métro et trains : départs publiés à la minute ; REM : à la seconde
         const step = l.mode === 'rem' ? 1000 : 60_000
-        ;(got[`${l.mode}|${l.short}|${d.headsign}`] ??= []).push(Math.floor(d.time / step) * step)
+        ;(got[`${l.mode}|${l.short}|${plain(d.headsign)}`] ??= []).push(Math.floor(d.time / step) * step)
       }
       const want: Record<string, number[]> = {}
       for (const [k, v] of Object.entries(b.next)) {

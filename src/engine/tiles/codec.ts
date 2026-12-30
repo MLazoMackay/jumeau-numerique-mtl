@@ -59,13 +59,28 @@ function undelta(raw: Uint8Array, d: Desc): TypedArray {
 /** Version des données, donnée par la publication (.github/workflows/pages.yml). Absente en développement. */
 const VERSION = import.meta.env?.VITE_DONNEES as string | undefined
 
-/** Lit un fichier de public/data. Son adresse porte la version des données : le navigateur ressert sa copie sans rien redemander. */
+/** Le réseau ou le serveur n'a pas livré le fichier : un nouvel essai peut réussir. Une absence (404) ou un fichier illisible n'en est pas une. */
+export class Coupure extends Error {}
+
+/**
+ * Lit en entier un fichier de public/data. Son adresse porte la version des données : le navigateur ressert sa copie sans rien
+ * redemander. Lance `Coupure` si le réseau lâche, même au milieu du fichier, ou si le serveur est en panne.
+ */
 export async function fetchData(url: string, signal?: AbortSignal) {
-  if (!VERSION) return fetch(url, { signal })
-  const u = `${url}?v=${VERSION}`
-  const r = await fetch(u, { signal, cache: 'force-cache' })
+  const get = async (u: string, cache?: RequestCache) => {
+    try {
+      const r = await fetch(u, { signal, cache })
+      return r.ok ? new Response(await r.arrayBuffer(), r) : r
+    } catch (e) {
+      throw signal?.aborted ? e : new Coupure(`${url} : ${e}`)
+    }
+  }
+  const u = VERSION ? `${url}?v=${VERSION}` : url
+  let r = await get(u, VERSION ? 'force-cache' : undefined)
   // Une absence gardée en cache (déploiement en cours) ne doit pas être resservie
-  return r.ok ? r : fetch(u, { signal, cache: 'reload' })
+  if (VERSION && !r.ok) r = await get(u, 'reload')
+  if (r.status >= 500 || r.status === 429) throw new Coupure(`${r.status} ${url}`)
+  return r
 }
 
 /** Télécharge puis décompresse (gzip dans le fichier, indépendamment de l'hébergeur). */
