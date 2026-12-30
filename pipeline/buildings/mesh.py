@@ -57,6 +57,14 @@ def plane(p):
     return float(a), float(b), float(m[2] - a * m[0] - b * m[1])
 
 
+def merge(g):
+    """Union de pans jointifs. Quelques toits ont des arêtes mal jointes : union générale, plus lente."""
+    try:
+        return shapely.coverage_union_all(g)
+    except shapely.errors.GEOSException:
+        return shapely.union_all(shapely.make_valid(np.array(g, object)))
+
+
 def clean(faces, o):
     """faces : pans de roofer, chacun une liste d'anneaux (n, 3) en repère local. Renvoie une liste de Part."""
     org = faces[0][0][0, :2].round()
@@ -160,7 +168,7 @@ def clean(faces, o):
                     heapq.heappush(q, (area[h], h))
             heapq.heappush(q, (area[g], g))
         keep = [f for f in range(n) if alive[f]]
-        polys = [P[f] if len(group[f]) == 1 else shapely.coverage_union_all([P[i] for i in group[f]]) for f in keep]
+        polys = [P[f] if len(group[f]) == 1 else merge([P[i] for i in group[f]]) for f in keep]
     else:
         keep, polys = [0], P
     out = simplify(polys, o.tol)
