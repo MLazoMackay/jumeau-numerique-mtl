@@ -5,8 +5,8 @@ arbres à leur position réelle, rues nommées, lumière réglable, et transport
 
 **Site : https://mlazomackay.github.io/jumeau-numerique-mtl/**
 
-État : aperçu. Le centre est détaillé ; ailleurs, les bâtiments sont en volumes simples ou absents tant que leur LiDAR n'est
-pas traité. Les véhicules suivent les horaires **planifiés**, pas leur position en temps réel.
+Toute l'agglomération est reconstruite à partir du LiDAR ; Laval et la Rive-Sud servent de contexte, en volumes simples.
+Les véhicules suivent les horaires **planifiés**, pas leur position en temps réel.
 
 ## Lancer
 
