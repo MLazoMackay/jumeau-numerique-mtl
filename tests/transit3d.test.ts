@@ -1,0 +1,124 @@
+import * as THREE from 'three'
+import { describe, expect, it } from 'vitest'
+import { chance, CONSISTS, consistFor } from '../src/engine/layers/transit/fleet'
+import { ARTIC, AZUR, BUILD, BUS, type CarKind, EXO, MR73, REM } from '../src/engine/layers/transit/geometry'
+import { hhmm, lineName, tripOf, vehicleId } from '../src/engine/layers/transit/info'
+import { Coverage } from '../src/engine/layers/transit/lines'
+import { Cursor, makeWay } from '../src/engine/layers/transit/path'
+import type { Line, Path } from '../src/engine/transit/types'
+
+/** Tracé droit vers l'est, un point tous les 10 m : pont à +8 m, puis tunnel à -20 m sous un sol à 30 m. */
+function path(n: number, tunnelFrom: number, tunnelTo: number): Path {
+  const points = new Float32Array(n * 3)
+  const s = new Float32Array(n)
+  const level = new Uint8Array(n)
+  for (let i = 0; i < n; i++) {
+    const under = i >= tunnelFrom && i < tunnelTo
+    points.set([i * 10, 0, under ? 10 : 30], 3 * i)
+    s[i] = i * 10
+    level[i] = under ? 2 : 0
+  }
+  return { points, s, level, line: 0, mode: 'metro' } as unknown as Path
+}
+const line = (o: Partial<Line>) => ({ short: '24', long: 'Sherbrooke', mode: 'bus', agency: 'STM', suburban: false, color: '#009EE0', ...o }) as Line
+
+describe('tracés', () => {
+  const p = path(200, 50, 150)
+  const w = makeWay(p, () => 30, true)
+  it('ramène le tunnel à la surface, sans saut au portail', () => {
+    expect(w.y[100]).toBeCloseTo(30.5)
+    expect(w.under[100]).toBe(1)
+    expect(w.under[10]).toBe(0)
+    // après le portail (où les données descendent), l'altitude affichée ne varie jamais plus vite que la pente permise
+    for (let i = 51; i < 149; i++) expect(Math.abs(w.y[i] - w.y[i - 1])).toBeLessThanOrEqual(3.51)
+  })
+  it('laisse les bus dans leur tunnel', () => {
+    const b = makeWay(p, () => 30, false)
+    expect(b.y[100]).toBe(10)
+    expect(b.under[100]).toBe(0)
+  })
+  it('donne une position continue dans les deux sens, et prolonge les bouts', () => {
+    const c = new Cursor().open(w, 333)
+    expect(c.x).toBeCloseTo(333)
+    let last = c.x
+    for (let s = 333; s > 20; s -= 1.7) {
+      c.to(s)
+      expect(Math.abs(c.x - last)).toBeLessThan(1.8)
+      last = c.x
+    }
+    expect(c.to(-40).x).toBeCloseTo(-40)
+    expect(c.to(2050).x).toBeCloseTo(2050)
+  })
+  it('ne dessine une rue commune à deux lignes qu’une fois, mais garde les deux sens', () => {
+    const g = new Coverage()
+    const straight = (back: boolean, dy: number) => {
+      const q = path(100, 0, 0)
+      if (back) for (let i = 0; i < 100; i++) q.points[3 * i] = 990 - i * 10
+      for (let i = 0; i < 100; i++) q.points[3 * i + 1] = dy
+      return makeWay(q, () => 0, false)
+    }
+    const sum = (a: Uint8Array) => a.reduce((n, v) => n + v, 0)
+    expect(sum(g.fresh(straight(false, 0)))).toBe(99)
+    expect(sum(g.fresh(straight(false, 3)))).toBe(0)
+    expect(sum(g.fresh(straight(true, 4)))).toBe(99)
+    expect(sum(g.fresh(straight(false, 80)))).toBe(99)
+  })
+})
+
+describe('véhicules', () => {
+  it('a les longueurs réelles', () => {
+    const [azur, mr9, mr6, rem2, rem4, exo] = CONSISTS.map((c) => c.length)
+    expect(azur).toBeGreaterThan(150)
+    expect(azur).toBeLessThan(155)
+    expect(mr9).toBeCloseTo(152, -1)
+    expect(mr6).toBeCloseTo(mr9 * (2 / 3), 0)
+    expect(rem2).toBeCloseTo(38, -0.5)
+    expect(rem4).toBeCloseTo(rem2 * 2)
+    expect(exo).toBeGreaterThan(160)
+    expect(CONSISTS.every((c) => Math.abs(c.cars.reduce((n, x) => n + x.length, 0) - c.length) < 1e-6)).toBe(true)
+  })
+  it('garde la même composition pour un même départ', () => {
+    for (let t = 0; t < 200; t++) expect(consistFor(line({}), t, 0, false)).toBe(consistFor(line({}), t, 0, false))
+    const share = Array.from({ length: 4000 }, (_, t) => chance(196_600_000 + t, 1)).filter((v) => v < 0.35).length / 4000
+    expect(share).toBeGreaterThan(0.31)
+    expect(share).toBeLessThan(0.39)
+  })
+  it('construit des caisses fermées, aux bonnes dimensions, faces vers l’extérieur', () => {
+    const width: Partial<Record<CarKind, number>> = { bus: BUS.width, articFront: BUS.width, articRear: BUS.width, azurMid: AZUR.width, azurEnd: AZUR.width, mr73Mid: MR73.width, rem: REM.width, coach: EXO.width, cab: EXO.width, loco: EXO.width }
+    const length: Partial<Record<CarKind, number>> = { bus: BUS.length, articFront: ARTIC.front, azurMid: AZUR.mid, rem: REM.car, coach: EXO.coach, loco: EXO.loco }
+    const a = new THREE.Vector3()
+    const b = new THREE.Vector3()
+    const c = new THREE.Vector3()
+    for (const kind of Object.keys(BUILD) as CarKind[]) {
+      const g = BUILD[kind]()
+      g.computeBoundingBox()
+      const size = g.boundingBox!.getSize(new THREE.Vector3())
+      if (width[kind]) expect(Math.abs(size.x - width[kind]!), `${kind} largeur ${size.x}`).toBeLessThan(0.45)
+      if (length[kind]) expect(Math.abs(size.z - length[kind]!), `${kind} longueur ${size.z}`).toBeLessThan(0.9)
+      expect(g.boundingBox!.min.y, kind).toBeGreaterThan(-0.05)
+      const p = g.getAttribute('position')
+      const idx = g.index
+      const n = idx ? idx.count : p.count
+      let volume = 0
+      for (let i = 0; i < n; i += 3) {
+        const at = (k: number) => (idx ? idx.getX(i + k) : i + k)
+        a.fromBufferAttribute(p, at(0))
+        b.fromBufferAttribute(p, at(1))
+        c.fromBufferAttribute(p, at(2))
+        volume += a.dot(b.cross(c)) / 6
+      }
+      expect(volume, kind).toBeGreaterThan(size.x * size.y * size.z * 0.5)
+      expect(n / 3, `${kind} triangles`).toBeLessThan(900)
+    }
+  })
+})
+
+describe('fiches', () => {
+  it('nomme les lignes et les véhicules', () => {
+    expect(lineName(line({}))).toBe('24 Sherbrooke')
+    expect(lineName(line({ mode: 'metro', short: '1', long: 'Ligne 1 - Verte' }))).toBe('1 Verte')
+    expect(tripOf(vehicleId(196619967))).toBe(196619967)
+    expect(tripOf('s:abc')).toBeNull()
+    expect(hhmm(Date.UTC(2027, 0, 11, 13, 5))).toBe('08\u00a0h\u00a005')
+  })
+})

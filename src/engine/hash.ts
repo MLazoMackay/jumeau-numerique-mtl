@@ -5,7 +5,7 @@ import type { LightPreset } from './lighting/palette'
 import { PRESET_SUN } from './lighting/Lighting'
 
 /**
- * Lien partageable : #lat,lon,distance,cap,inclinaison&lumiere=soir&t=2027-01-04T08:00&vitesse=0&transport=metro,bus&q=basse
+ * Lien partageable : #lat,lon,distance,cap,inclinaison&lumiere=soir&soleil=azimut,hauteur&t=2027-01-04T08:00&vitesse=0&transport=metro,bus&q=basse
  */
 export function applyHash(e: Engine, hash: string) {
   const [pos, ...rest] = hash.replace(/^#/, '').split('&')
@@ -23,6 +23,8 @@ export function applyHash(e: Engine, hash: string) {
     const sun = PRESET_SUN[l as LightPreset]
     Object.assign(v, { lightMode: 'ambiance', lightPreset: l, sunAzimuth: sun.azimuth, sunAltitude: sun.altitude })
   }
+  const soleil = p.get('soleil')?.split(',').map(Number)
+  if (soleil?.length === 2 && soleil.every(Number.isFinite)) Object.assign(v, { sunAzimuth: soleil[0], sunAltitude: soleil[1] })
   const q = p.get('q')
   if (q === 'basse' || q === 'moyenne' || q === 'elevee') v.quality = q
   s.setView(v)

@@ -30,6 +30,10 @@ export const shared = {
   uTime: { value: 0 },
   /** distance caméra-cible (m) */
   uDistance: { value: 1000 },
+  /** occlusion ambiante de l'image, taille du canvas en pixels, activation */
+  uAO: { value: null as THREE.Texture | null },
+  uAOOn: { value: 0 },
+  uView: { value: new THREE.Vector2(1, 1) },
 }
 
 export class Lighting {

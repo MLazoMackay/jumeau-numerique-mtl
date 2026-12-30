@@ -53,6 +53,8 @@ export interface VehicleFrame {
   s: Float32Array
   /** m/s ; 0 à l'arrêt */
   speed: Float32Array
+  /** opacité 0 à 1 : apparition au quai avant le départ, disparition après l'arrivée au terminus */
+  fade: Float32Array
 }
 export const MODES: TransitMode[] = ['metro', 'bus', 'rem', 'train']
 

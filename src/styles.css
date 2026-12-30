@@ -1,7 +1,199 @@
 @import 'tailwindcss';
-@import '@fontsource-variable/inter';
+@import '@fontsource-variable/inter/opsz.css';
 
-html, body, #root { height: 100%; margin: 0; overflow: hidden; }
-body { font-family: 'Inter Variable', system-ui, sans-serif; }
+/* Jetons. Surfaces sans teinte marquée : la couleur est réservée aux lignes de transport et au soleil. Voir docs/design.md. */
+@property --surface { syntax: '<color>'; inherits: true; initial-value: #fcfdfe; }
+@property --surface-2 { syntax: '<color>'; inherits: true; initial-value: #f2f4f7; }
+@property --control { syntax: '<color>'; inherits: true; initial-value: #e6e9ee; }
+@property --ink { syntax: '<color>'; inherits: true; initial-value: #171c24; }
+@property --ink-2 { syntax: '<color>'; inherits: true; initial-value: #4a5361; }
+@property --ink-3 { syntax: '<color>'; inherits: true; initial-value: #5d6777; }
+@property --line { syntax: '<color>'; inherits: true; initial-value: #d9dee5; }
+@property --edge { syntax: '<color>'; inherits: true; initial-value: #7f8998; }
+@property --on-ink { syntax: '<color>'; inherits: true; initial-value: #ffffff; }
+
+:root {
+  color-scheme: light;
+  --surface: #fcfdfe;
+  --surface-2: #f2f4f7;
+  --control: #e6e9ee;
+  --ink: #171c24;
+  --ink-2: #4a5361;
+  --ink-3: #5d6777;
+  --line: #d9dee5;
+  --edge: #7f8998;
+  --on-ink: #ffffff;
+  --sun: #f2b53c;
+  --raised: #fcfdfe;
+  --nord: #d8432f;
+  --ciel-nuit: #33415f;
+  --ciel-aube: #f0b787;
+  --ciel-jour: #cfe3ef;
+  --ciel-crepuscule: #f2a973;
+  --rail: 56px;
+  --panneau: 320px;
+  --float: 0 0 0 1px rgb(20 28 40 / 0.07), 0 1px 2px rgb(20 28 40 / 0.06), 0 8px 24px -8px rgb(20 28 40 / 0.24);
+  --glide: cubic-bezier(0.32, 0.72, 0, 1);
+  --duree: 0.28s;
+  transition: --surface 0.4s, --surface-2 0.4s, --control 0.4s, --ink 0.4s, --ink-2 0.4s, --ink-3 0.4s, --line 0.4s, --edge 0.4s, --on-ink 0.4s;
+}
+:root[data-theme='sombre'] {
+  color-scheme: dark;
+  --surface: #1b2130;
+  --surface-2: #232a3b;
+  --control: #2e374b;
+  --ink: #eef2f8;
+  --ink-2: #b4bdcc;
+  --ink-3: #9ba6b8;
+  --line: #333d52;
+  --edge: #77849c;
+  --on-ink: #171c24;
+  --raised: #4a5670;
+  --float: 0 0 0 1px rgb(255 255 255 / 0.08), 0 8px 24px -8px rgb(0 0 0 / 0.55);
+}
+
+@theme inline {
+  --font-sans: 'Inter Variable', system-ui, sans-serif;
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-control: var(--control);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-line: var(--line);
+  --color-edge: var(--edge);
+  --color-on-ink: var(--on-ink);
+  --color-raised: var(--raised);
+  --color-sun: var(--sun);
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --shadow-float: var(--float);
+  --text-axis: 11px;
+  --text-axis--line-height: 14px;
+  --text-note: 12px;
+  --text-note--line-height: 16px;
+  --text-row: 13px;
+  --text-row--line-height: 18px;
+  --text-title: 16px;
+  --text-title--line-height: 22px;
+  --text-clock: 17px;
+  --text-clock--line-height: 21px;
+}
+
+@layer base {
+  html, body, #root { height: 100%; margin: 0; overflow: hidden; }
+  body {
+    font-family: 'Inter Variable', system-ui, sans-serif;
+    font-optical-sizing: auto;
+    font-variant-numeric: tabular-nums;
+    font-size: 13px;
+    line-height: 18px;
+    color: var(--ink);
+    background: #dfe9ef;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input { font: inherit; color: inherit; letter-spacing: inherit; }
+  button:not(:disabled), [role='switch'], [role='checkbox'], [role='radio'] { cursor: pointer; }
+  /* Anneau de focus unique : encre, détaché du contrôle par 2 px */
+  :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+  ::selection { background: var(--ink); color: var(--on-ink); }
+}
+
 canvas.carte { display: block; width: 100%; height: 100%; outline: none; cursor: grab; }
 canvas.carte:active { cursor: grabbing; }
+canvas.carte:focus-visible:not([data-souris]) { outline: 2px solid var(--ink); outline-offset: -3px; }
+
+/* Zone libre de la carte : à droite du rail et du panneau, au-dessus de la barre mobile. Tout ce qui flotte s'y place, et s'y recentre quand elle glisse. */
+.scene { position: absolute; z-index: 5; inset: 0 0 0 var(--rail); pointer-events: none; transition: left var(--duree) var(--glide); container: scene / inline-size; --droite: 16px; }
+.scene > *, .tete > * { pointer-events: auto; }
+:root[data-panneau='ouvert'] .scene { left: calc(var(--rail) + var(--panneau)); }
+
+/* Recherche centrée en haut. Une fiche ouverte la pousse vers la gauche, puis la rétrécit, sans jamais la couvrir. */
+.tete {
+  --l: min(360px, 100cqw - 32px);
+  position: absolute; top: 16px; left: 50%; z-index: 1; width: var(--l); translate: calc(-50% + var(--pousse, 0px));
+  display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none;
+}
+.fiche { position: absolute; top: 16px; right: var(--droite); width: 288px; max-height: calc(100% - 320px); overflow-y: auto; }
+.temps { position: absolute; bottom: 32px; left: 50%; width: min(800px, 100cqw - 144px); height: 60px; translate: -50%; }
+.commandes { position: absolute; right: 16px; bottom: 32px; }
+/* Pas de fond : un halo de la couleur des surfaces suffit à détacher ces petits textes de la carte */
+.pied {
+  position: absolute; inset: auto 16px 8px;
+  text-shadow: 0 0 2px var(--surface), 0 0 2px var(--surface), 0 0 3px var(--surface), 0 0 4px var(--surface), 0 0 6px var(--surface);
+}
+.pied .barre { filter: drop-shadow(0 0 1px var(--surface)) drop-shadow(0 0 1px var(--surface)) drop-shadow(0 0 2px var(--surface)); }
+/* Les navigateurs retirent l'ombre du texte des boutons */
+.pied button { text-shadow: inherit; }
+
+@media (min-width: 768px) {
+  /* Le tiroir glisse d'un bloc derrière le rail ; passer d'un panneau à l'autre ne bouge rien */
+  .tiroir { position: absolute; z-index: 10; inset: 0 auto 0 var(--rail); width: var(--panneau); border-right: 1px solid var(--line); background: var(--surface); transition: transform var(--duree) var(--glide), visibility 0s; }
+  .tiroir[data-ferme] { transform: translateX(-100%); visibility: hidden; transition: transform var(--duree) var(--glide), visibility 0s var(--duree); }
+  .panneau { position: absolute; inset: 0; }
+  .panneau:not([data-courant]) { visibility: hidden; }
+  .scene:has(.fiche) .tete { --l: min(360px, 100cqw - 316px - var(--droite)); --pousse: min(0px, 50cqw - 300px - var(--droite) - var(--l) / 2); }
+  /* Carte étroite (tablette, panneau ouvert) : la barre de temps passe sur deux rangées, la fiche et les commandes se rangent autour */
+  @container scene (max-width: 640px) {
+    .scene:has(.fiche) .tete { --l: min(360px, 100cqw - 32px); --pousse: 0px; }
+    .fiche { top: 64px; }
+    .temps { width: calc(100cqw - 32px); height: auto; }
+    .commandes { bottom: 144px; }
+  }
+}
+/* Téléphone couché : l'essentiel des commandes, et la fiche à leur gauche */
+@media (min-width: 768px) and (max-height: 520px) {
+  .scene { --droite: 72px; }
+  .fiche { max-height: calc(100% - 120px); }
+  .secondaire { display: none; }
+  @container scene (max-width: 640px) {
+    .fiche { max-height: calc(100% - 216px); }
+  }
+}
+.poignee { display: none; }
+
+@media (max-width: 767px) {
+  .scene, :root[data-panneau='ouvert'] .scene { inset: 0 0 calc(56px + env(safe-area-inset-bottom)) 0; }
+  .tete { --l: calc(100cqw - 16px); top: 8px; }
+  .commandes { top: 60px; right: 8px; bottom: auto; }
+  .temps { bottom: 26px; width: calc(100cqw - 16px); height: auto; }
+  .fiche { inset: auto 8px 136px; width: auto; max-height: calc(100% - 210px); }
+  .pied { inset: auto 10px 6px; }
+  .panneau {
+    position: absolute;
+    z-index: 10;
+    inset: auto 0 calc(56px + env(safe-area-inset-bottom)) 0;
+    height: var(--feuille, 48dvh);
+    border-radius: 12px 12px 0 0;
+    box-shadow: var(--float);
+    transition: transform var(--duree) var(--glide), height var(--duree) var(--glide), visibility 0s;
+  }
+  .panneau[data-ferme] { transform: translateY(calc(100% + 56px)); visibility: hidden; transition: transform var(--duree) var(--glide), visibility 0s var(--duree); }
+  .panneau[data-glisse] { transition: none; }
+  .poignee { display: flex; }
+}
+
+.scroll { scrollbar-width: thin; scrollbar-color: var(--line) transparent; overscroll-behavior: contain; }
+.flotte { background: var(--surface); border-radius: 12px; box-shadow: var(--float); }
+
+/* Popups Base UI : ils naissent de leur déclencheur */
+.popup { transform-origin: var(--transform-origin); transition: opacity 0.12s, transform 0.12s; }
+.popup[data-starting-style], .popup[data-ending-style] { opacity: 0; transform: scale(0.97); }
+.repli { height: var(--collapsible-panel-height); overflow: hidden; transition: height 0.2s var(--glide); }
+.repli[data-starting-style], .repli[data-ending-style] { height: 0; }
+.voile { transition: opacity 0.16s; }
+.voile[data-starting-style], .voile[data-ending-style] { opacity: 0; }
+
+/* Écran de départ : le soleil parcourt la journée au-dessus de l'horizon */
+.course { offset-path: path('M 8 64 A 56 56 0 0 1 120 64'); animation: course 2.8s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite; }
+@keyframes course {
+  from { offset-distance: 0%; opacity: 0; }
+  12%, 88% { opacity: 1; }
+  to { offset-distance: 100%; opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after, :root { transition-duration: 0.01ms !important; animation: none !important; }
+  .course { offset-distance: 50%; }
+}

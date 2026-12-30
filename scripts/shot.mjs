@@ -19,7 +19,7 @@ const p = await b.newPage({ viewport: { width: +opt('w', 1280), height: +opt('h'
 const logs = new Set()
 p.on('console', (m) => ['error', 'warning'].includes(m.type()) && !m.text().includes('GPU stall') && logs.add(m.text().slice(0, 400)))
 p.on('pageerror', (e) => logs.add('EXCEPTION ' + String(e.stack || e).slice(0, 600)))
-await p.goto(`http://127.0.0.1:${port}/${hash.includes('q=') ? hash : hash + '&q=basse'}`)
+await p.goto(`http://127.0.0.1:${port}/${(hash || '#') + (hash.includes('q=') ? '' : '&q=basse') + (a.includes('--ui') || hash.includes('ui=') ? '' : '&ui=0')}`)
 const t0 = Date.now(), max = +opt('wait', 60) * 1000
 try {
   await p.waitForFunction(() => { const e = window.__mtl; if (!e || !e.ready) return false; const s = (window.__calm = e.pending() === 0 ? (window.__calm || 0) + 1 : 0); return s > 6 }, null, { timeout: max, polling: 250 })

@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { BUILDING_FRAG } from '../layers/buildings/shader'
 import { GROUND_FRAG } from '../layers/ground/shader'
 import { shared } from '../lighting/Lighting'
+import { withAO } from './ao'
 
 type Kind = 'ground' | 'building'
 const cache = new Map<string, THREE.MeshLambertMaterial>()
@@ -39,6 +40,7 @@ export function cityMaterial(kind: Kind): THREE.MeshLambertMaterial {
         float hash21(vec2 p){ vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         ${b ? BUILDING_FRAG : GROUND_FRAG}`)
+    withAO(s)
   }
   m.customProgramCacheKey = () => `city-${kind}`
   cache.set(kind, m)

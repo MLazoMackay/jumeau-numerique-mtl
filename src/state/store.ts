@@ -51,7 +51,7 @@ export interface ClockState {
 }
 
 export interface Selection {
-  kind: 'vehicule' | 'station' | 'batiment'
+  kind: 'vehicule' | 'station' | 'batiment' | 'arbre'
   id: string
   title: string
   lines: { label: string; value: string }[]
@@ -78,7 +78,8 @@ export interface AppState {
   transit: TransitState
   clock: ClockState
   live: LiveState
-  ui: { panel: PanelId | null; theme: 'auto' | 'clair' | 'sombre' }
+  /** `dernier` : panneau rendu par le bouton « Afficher le panneau » quand `panel` est null */
+  ui: { panel: PanelId | null; dernier: PanelId; theme: 'auto' | 'clair' | 'sombre' }
   setView: (p: Partial<ViewState>) => void
   setTransit: (p: Partial<TransitState>) => void
   setClock: (p: Partial<Omit<ClockState, 'now'>>) => void
@@ -100,12 +101,12 @@ export const useApp = create<AppState>()((set) => ({
   transit: { modes: { metro: true, bus: false, rem: true, train: true }, suburbanBuses: true, tracks: true, stops: true, follow: null },
   clock: { live: true, playing: true, speed: 1, now: Date.now() },
   live: { ready: false, loading: 0, fps: 60, heading: 0, pitch: 55, distance: 1800, place: '', counts: { metro: 0, bus: 0, rem: 0, train: 0 }, dark: false, selection: null },
-  ui: { panel: 'vue', theme: 'auto' },
+  ui: { panel: 'vue', dernier: 'vue', theme: 'auto' },
   setView: (p) => set((s) => ({ view: { ...s.view, ...p } })),
   setTransit: (p) => set((s) => ({ transit: { ...s.transit, ...p } })),
   setClock: (p) => set((s) => ({ clock: { ...s.clock, ...p } })),
   setTime: (ms) => set((s) => ({ clock: { ...s.clock, live: false, now: ms } })),
   setLive: (p) => set((s) => ({ live: { ...s.live, ...p } })),
-  setUi: (p) => set((s) => ({ ui: { ...s.ui, ...p } })),
+  setUi: (p) => set((s) => ({ ui: { ...s.ui, ...p, dernier: p.panel ?? s.ui.panel ?? s.ui.dernier } })),
   resetView: () => set({ view: DEFAULT_VIEW }),
 }))

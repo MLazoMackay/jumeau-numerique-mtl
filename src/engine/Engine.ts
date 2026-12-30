@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { useApp, type ViewState } from '../state/store'
 import { CameraRig, type CameraState } from './CameraRig'
+import { AmbientOcclusion } from './lighting/AmbientOcclusion'
 import { Lighting, shared } from './lighting/Lighting'
 import { Sky } from './lighting/Sky'
 import { Terrain } from './terrain'
@@ -19,6 +20,7 @@ export class Engine {
   readonly scene = new THREE.Scene()
   readonly rig: CameraRig
   readonly lighting: Lighting
+  private ao: AmbientOcclusion
   readonly terrain = new Terrain()
   readonly loader = new TileLoader()
   readonly frustum = new THREE.Frustum()
@@ -51,6 +53,7 @@ export class Engine {
     this.renderer.toneMapping = THREE.NoToneMapping
     this.renderer.info.autoReset = false
     this.lighting = new Lighting(this.scene, this.renderer)
+    this.ao = new AmbientOcclusion(this.renderer, this.scene)
     this.rig = new CameraRig(canvas, this.terrain.at)
     this.scene.add(new Sky())
     this.ro = new ResizeObserver(() => this.resize())
@@ -77,6 +80,7 @@ export class Engine {
 
   add(layer: Layer) {
     this.layers.push(layer)
+    layer.object.name ||= layer.id
     this.scene.add(layer.object)
     return layer
   }
@@ -111,6 +115,8 @@ export class Engine {
     const h = Math.max(1, this.el.clientHeight)
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, QUALITY[this.quality].pixelRatio))
     this.renderer.setSize(w, h)
+    this.renderer.getDrawingBufferSize(shared.uView.value)
+    this.ao.resize(w, h)
     this.rig.camera.aspect = w / h
     this.rig.camera.updateProjectionMatrix()
   }
@@ -166,6 +172,7 @@ export class Engine {
     for (const l of this.layers) l.update?.(f)
     this.loader.pump()
     this.renderer.info.reset()
+    this.ao.render(cam, this.view.ao && this.quality !== 'basse' && this.rig.now.distance < 9000)
     this.renderer.render(this.scene, cam)
     if (real > 0) this.fps += (1000 / real - this.fps) * 0.05
     if (now > this.publishAt) {
@@ -203,6 +210,7 @@ export class Engine {
     this.rig.dispose()
     this.loader.dispose()
     this.layers.forEach((l) => l.dispose?.())
+    this.ao.dispose()
     this.renderer.dispose()
     this.renderer.domElement.remove()
   }

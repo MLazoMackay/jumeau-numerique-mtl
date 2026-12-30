@@ -5,6 +5,7 @@
   "type": "module",
   "description": "Jumeau numérique 3D de l'agglomération de Montréal",
   "scripts": {
+    "donnees": "node scripts/donnees.mjs",
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",

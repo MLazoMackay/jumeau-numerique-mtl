@@ -58,7 +58,7 @@ export const MOODS: Record<LightPreset, Mood> = {
   },
   coucher: {
     ground: tint(dayGround, '#F5E1D2', { water: '#A9BBD6' }), ...grey('#F1E3D8', '#E4D4CB', ['#F5E2C6', '#EAD3B6'], ['#F1DFD0', '#E4CFC1']),
-    tree: ['#D2CC94', '#A5AA78', '#7C8A66'],
+    tree: ['#C6D092', '#9AAC78', '#718A66'],
     sky: '#8FA9D6', horizon: '#FBD0A4', sun: '#FFB877', sunI: 2.35, ambientSky: '#C2CBEB', ambientGround: '#CDB9AE', ambientI: 1.35,
     lamps: 0.35, label: '#544B58', halo: '#FBF0E6',
   },

@@ -201,8 +201,10 @@ export class TileLayer implements Layer {
         const obj = this.o.build(data, n, this.engine)
         if (obj) {
           obj.position.add(tmpV.set((n.tx + 0.5) * n.size, 0, -(n.ty + 0.5) * n.size))
-          obj.updateMatrix()
-          obj.traverse((c) => (c.matrixAutoUpdate = false))
+          obj.traverse((c) => {
+            c.updateMatrix()
+            c.matrixAutoUpdate = false
+          })
           this.object.add(obj)
           obj.updateMatrixWorld(true)
           obj.visible = false

@@ -39,12 +39,12 @@ Le mesh reçoit `scale = (q, 1/64, q)` ; `TileLayer` le place en `(cx, 0, -cy)`.
 
 | Couche | Fichiers | Attributs |
 |---|---|---|
-| `buildings` | LOD 0 à 3 | position, aClass u8, aSeed u8, aH u16 (dm au-dessus du sol), index ; `info/` pour la sélection |
+| `buildings` | LOD 0 à 3 (1 à 3 hors de l'agglomération) | position, aClass u8, aSeed u8, aH u16 (dm au-dessus du sol), index ; au LOD 0, par bâtiment : bEnd u32 (fin dans index), bH u16 (dm), bKind u8 ; `info/` : noms publics et rues, lus au clic |
 | `ground` | LOD 0 à 3 | position, aClass u8, index : partition plane unique (rues, trottoirs, parcs, eau), sans superposition |
 | `structures` | LOD 0 à 2 | ponts, viaducs, voies surélevées : même format que `ground` |
-| `trees` | LOD 0 et 1 | une ligne par arbre, triée pour qu'un préfixe soit un bon échantillon |
+| `trees` | LOD 0 à 3 | une ligne par arbre (LOD 0 et 1), triée pour qu'un préfixe soit un bon échantillon ; massifs de canopée (LOD 1 à 3). Colonnes : `pipeline/trees.py` |
 | `labels` | LOD 1 à 3 | rues (polylignes), lieux (points) |
-| `landmarks` | `landmarks.json` + `.glb` | monuments modélisés à la main |
+| `landmarks` | `landmarks.json` + `<id>-<0 proche, 1 lointain>.bin` (MTT1) | monuments et grands ponts modélisés, voir `pipeline/landmarks.py` |
 | `transit` | `transit/*.json`, `*.bin` | voies, arrêts, horaires compilés |
 
 Classes de matériaux : `shared/classes.json`. Couleurs : `src/engine/lighting/palette.ts`. Une couche n'invente pas de couleur fixe :
