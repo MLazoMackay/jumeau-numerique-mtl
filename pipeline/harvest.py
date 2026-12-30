@@ -1,11 +1,11 @@
 """Extraction LiDAR : une passe par tuile de 1 km (grille MTM 8, la même que nos tuiles LOD 1) du relevé CMM 2023-2024 (Ressources naturelles Canada, COPC).
 
 Lit une partie de la densité des nuages (environ 15 pts/m²) sans les conserver, puis écrit dans $MTL_WORK/harvest/<tuile>/ :
-  roofs.jsonl.gz : CityJSONSeq de roofer (LoD 1.2, 1.3, 2.2), EPSG:2959 + CGVD2013
+  roofs.jsonl.gz : CityJSONSeq de roofer (LoD 2.2, le seul utilisé), EPSG:2959 + CGVD2013
   grid.npz       : grilles de 0,5 m en repère local (voir GRIDS), 2000 x 2000, ligne 0 au sud, coin sud-ouest = x0, y0
   ok             : présent quand la tuile est terminée
 
-  python -m pipeline.harvest --workers 4 [--only nom,nom] [--bbox lx0,ly0,lx1,ly1]
+  python -m pipeline.harvest --workers 4 [--only nom,nom] [--bbox=lx0,ly0,lx1,ly1]
 """
 import argparse
 import gzip
@@ -115,12 +115,13 @@ def write_las(path, x, y, z, c):
 
 
 def roofer(las, fp, tmp, limit):
-    """Lance roofer ; en cas de blocage, coupe le lot en deux jusqu'à isoler l'emprise fautive."""
+    """Lance roofer ; en cas de blocage, coupe le lot en deux jusqu'à isoler l'emprise fautive.
+    Le délai tient compte du nombre de bâtiments : trop court, une machine chargée referait plusieurs fois les tuiles denses."""
     out = tmp / f"out{len(fp)}_{np.random.randint(1e9)}"
     g = tmp / (out.name + ".gpkg")
     fp.to_file(g, driver="GPKG")
     try:
-        subprocess.run([ROOFER, "-j", "1", "--id-attribute", "id", "--lod12", "--lod13", "--lod22", "--srs", "EPSG:2959", "--ceil-point-density", "8", "--lod11-fallback-area", "6000", str(las), str(g), str(out)],
+        subprocess.run([ROOFER, "-j", "1", "--id-attribute", "id", "--lod22", "--srs", "EPSG:2959", "--ceil-point-density", "8", "--lod11-fallback-area", "6000", str(las), str(g), str(out)],
                        timeout=limit, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         ok = True
     except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
@@ -194,7 +195,7 @@ def job(name):
         tmp.mkdir(parents=True)
         write_las(tmp / "p.las", *(np.concatenate(c) for c in zip(*pts)))
         del pts
-        parts = roofer(tmp / "p.las", fp[["id", "geometry"]], tmp, 240)
+        parts = roofer(tmp / "p.las", fp[["id", "geometry"]], tmp, 300 + 0.8 * len(fp))
         with gzip.open(d / "roofs.jsonl.gz", "wt", 5) as f:
             for lines in parts:
                 f.write("\n".join(lines) + "\n")
