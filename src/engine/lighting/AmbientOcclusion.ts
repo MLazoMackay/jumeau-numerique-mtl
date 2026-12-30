@@ -28,17 +28,20 @@ const AO_FRAG = /* glsl */ `
     o = vec4(mix(ao, 1.0, smoothstep(5000.0, 9000.0, z)), clamp(z / 12000.0, 0.0, 1.0), 0.0, 1.0);
   }`
 
-/** Lissage 4 x 4 qui respecte les arêtes : efface le grain sans déborder d'un mur sur la rue derrière. */
+/**
+ * Lissage 4 x 4 qui respecte les arêtes : efface le grain sans déborder d'un mur sur la rue derrière. Le pixel central compte
+ * toujours : une barre d'un pixel n'a aucun voisin à sa profondeur, et une somme sans poids la noircirait.
+ */
 const BLUR_FRAG = /* glsl */ `
   in vec2 vUv; out vec4 o;
   uniform sampler2D tAO; uniform vec2 uSize;
   void main() {
-    vec2 t = 1.0 / uSize; vec2 c = texture(tAO, vUv).rg; float s = 0.0, w = 0.0;
+    vec2 t = 1.0 / uSize; vec2 c = texture(tAO, vUv).rg; float s = c.r, w = 1.0;
     for (int y = -2; y < 2; y++) for (int x = -2; x < 2; x++) {
       vec2 q = texture(tAO, vUv + (vec2(x, y) + 0.5) * t).rg;
       float k = exp(-abs(q.g - c.g) / (c.g * 0.012 + 1e-4)); s += q.r * k; w += k;
     }
-    o = vec4(s / max(w, 1e-3), 0.0, 0.0, 1.0);
+    o = vec4(s / w, 0.0, 0.0, 1.0);
   }`
 
 const CAST = new Set(['ground', 'buildings', 'structures', 'landmarks'])
@@ -78,9 +81,9 @@ export class AmbientOcclusion {
   }
 
   /** @param on faux : aucun calcul, les matériaux ignorent la texture */
-  render(camera: THREE.PerspectiveCamera, on: boolean) {
+  render(camera: THREE.PerspectiveCamera, on: boolean, stale = true) {
     shared.uAOOn.value = on ? 1 : 0
-    if (!on) return
+    if (!on || !stale) return
     const { renderer: r, scene } = this
     for (const o of scene.children) if (o.visible && !CAST.has(o.name) && !(o as THREE.Light).isLight) this.hidden.push(o)
     for (const o of this.hidden) o.visible = false

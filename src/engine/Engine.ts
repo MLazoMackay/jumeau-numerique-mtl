@@ -15,6 +15,11 @@ export const QUALITY = {
   basse: { pixelRatio: 1, shadowMap: 1024, detail: 0.6 },
 } as const
 
+const lens = new THREE.Vector4()
+
+/** Temps simulé gagné en une image de `real` ms : au plus une seconde réelle, sinon un onglet resté caché une heure avancerait la date de 12 jours à 300x. */
+export const elapsed = (real: number, speed: number) => Math.min(real, 1000) * speed
+
 export class Engine {
   readonly renderer: THREE.WebGLRenderer
   readonly scene = new THREE.Scene()
@@ -22,6 +27,8 @@ export class Engine {
   readonly lighting: Lighting
   private ao: AmbientOcclusion
   readonly terrain = new Terrain()
+  /** tenue quand `terrain` est lisible, ou définitivement absent : à attendre avant de poser quoi que ce soit au sol */
+  relief: Promise<void> = Promise.resolve()
   readonly loader = new TileLoader()
   readonly frustum = new THREE.Frustum()
   readonly layers: Layer[] = []
@@ -56,7 +63,8 @@ export class Engine {
     this.ao = new AmbientOcclusion(this.renderer, this.scene)
     this.rig = new CameraRig(canvas, this.terrain.at)
     this.scene.add(new Sky())
-    this.ro = new ResizeObserver(() => this.resize())
+    // Redimensionner vide le canvas : on attend l'image suivante, sinon il serait affiché vide
+    this.ro = new ResizeObserver(() => void (this.resized = true))
     this.ro.observe(el)
     let clock = useApp.getState().clock
     this.unsub = useApp.subscribe((s) => {
@@ -77,6 +85,11 @@ export class Engine {
   private published = 0
   /** vrai quand toutes les couches ont lu leur manifeste */
   ready = false
+  /** vrai pendant l'unique image de chauffe : les couches montrent leurs modèles vides pour compiler leurs programmes */
+  warm = false
+  private over = false
+  /** état des dernières ombres et de la dernière occlusion calculées ; `lens` : projection, décalage dû aux panneaux compris */
+  private drawn = { view: null as ViewState | null, version: 0, near: false, lens: new THREE.Vector4(), pos: new THREE.Vector3(), quat: new THREE.Quaternion(), sun: new THREE.Vector3() }
 
   add(layer: Layer) {
     this.layers.push(layer)
@@ -89,13 +102,28 @@ export class Engine {
   }
 
   async start() {
-    await this.terrain.load(this.dataUrl).catch((e) => console.warn('Relief indisponible', e))
+    this.relief = this.terrain.load(this.dataUrl).catch((e) => console.warn('Relief indisponible', e))
+    const inits = Promise.all(this.layers.map(async (l) => l.init?.(this)).map((p, i) => p.catch((e) => console.error(`Couche ${this.layers[i].id}`, e))))
+    await this.relief // la première image attend le relief : sinon la caméra sauterait quand il arrive
+    if (this.over) return
     this.rig.snapGround()
     this.last = performance.now()
     this.raf = requestAnimationFrame(this.tick)
-    await Promise.all(this.layers.map(async (l) => l.init?.(this)).map((p, i) => p.catch((e) => console.error(`Couche ${this.layers[i].id}`, e))))
+    await inits
+    await this.renderer.compileAsync(this.scene, this.rig.camera)
+    if (this.over) return
+    this.warmUp()
     this.ready = true
     useApp.getState().setLive({ ready: true })
+  }
+
+  /** Une image où tout ce qui peut apparaître est dessiné une fois, à vide : aucun programme ne se compile ensuite en plein zoom. */
+  private warmUp() {
+    this.warm = true
+    this.drawn.view = null
+    this.frame(this.last) // durée nulle : ni la caméra ni le compteur d'images ne bougent
+    this.warm = false
+    this.drawn.view = null // cette image avait des ombres en trop : la suivante les refait
   }
 
   /** Téléchargements et constructions en attente, toutes couches confondues. */
@@ -110,13 +138,18 @@ export class Engine {
     this.budget -= Math.max(0.2, ms)
   }
 
+  private resized = false
+  private dpr = 0
   private resize() {
+    this.resized = false
+    this.dpr = devicePixelRatio
     const w = Math.max(1, this.el.clientWidth)
     const h = Math.max(1, this.el.clientHeight)
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, QUALITY[this.quality].pixelRatio))
-    this.renderer.setSize(w, h)
+    this.renderer.setSize(w, h, false) // styles.css donne au canvas la taille de son conteneur
     this.renderer.getDrawingBufferSize(shared.uView.value)
     this.ao.resize(w, h)
+    this.drawn.view = null
     this.rig.camera.aspect = w / h
     this.rig.camera.updateProjectionMatrix()
   }
@@ -135,16 +168,21 @@ export class Engine {
 
   private autoQuality: keyof typeof QUALITY = 'elevee'
   private slow = 0
-  /** Mode auto : baisse d'un cran après 2 s sous 42 images/s, remonte après 20 s au-dessus de 57. */
+  /** secondes au-dessus de 57 images/s avant de tenter le cran supérieur */
+  private patience = 20
+  private raisedAt = -Infinity
+  /** Mode auto : baisse d'un cran après 2 s sous 42 images/s, remonte après 20 s au-dessus de 57, puis 40, 80... si le cran n'a pas tenu. */
   private adapt(dt: number) {
     if (this.view.quality !== 'auto' || document.hidden || this.pending() > 20) return
     this.slow = this.fps < 42 ? Math.max(0, this.slow) + dt : this.fps > 57 ? Math.min(0, this.slow) - dt : 0
     const order = ['basse', 'moyenne', 'elevee'] as const
     const i = order.indexOf(this.autoQuality)
-    const next = this.slow > 2 ? i - 1 : this.slow < -20 ? i + 1 : i
-    if (next === i) return
+    const next = this.slow > 2 ? i - 1 : this.slow < -this.patience ? Math.min(2, i + 1) : i
+    if (next === i || next < 0) return
     this.slow = 0
-    this.autoQuality = order[Math.min(2, Math.max(0, next))]
+    if (next > i) this.raisedAt = performance.now()
+    else if (performance.now() - this.raisedAt < 30_000) this.patience *= 2
+    this.autoQuality = order[next]
   }
 
   private tick = (now: number) => {
@@ -158,10 +196,12 @@ export class Engine {
     const dt = Math.min(0.1, real / 1000)
     const st = useApp.getState()
     if (st.clock.live) this.simTime = Date.now()
-    else if (st.clock.playing) this.simTime += real * st.clock.speed
+    else if (st.clock.playing) this.simTime += elapsed(real, st.clock.speed)
     this.budget = this.pending() > 60 ? 6 : 3
     this.adapt(dt)
     this.applyQuality()
+    // La densité change sans que la taille bouge quand la fenêtre passe sur un autre écran
+    if (this.resized || devicePixelRatio !== this.dpr) this.resize()
     const cam = this.rig.camera
     if (cam.fov !== this.view.fov) cam.fov = this.view.fov
     this.rig.update(dt)
@@ -172,7 +212,13 @@ export class Engine {
     for (const l of this.layers) l.update?.(f)
     this.loader.pump()
     this.renderer.info.reset()
-    this.ao.render(cam, this.view.ao && this.quality !== 'basse' && this.rig.now.distance < 9000)
+    // Au-delà de 9 km, ombres et occlusion ne se voient plus. En deçà, elles ne sont refaites que si quelque chose a bougé.
+    const near = this.warm || this.rig.now.distance < 9000
+    const stale = this.stale(near)
+    const { shadow } = this.lighting.sun
+    shadow.autoUpdate = false
+    shadow.needsUpdate = !shadow.map || (near && (stale || this.layers.some((l) => l.moving)))
+    this.ao.render(cam, this.view.ao && this.quality !== 'basse' && near, stale)
     this.renderer.render(this.scene, cam)
     if (real > 0) this.fps += (1000 / real - this.fps) * 0.05
     if (now > this.publishAt) {
@@ -186,6 +232,26 @@ export class Engine {
     }
   }
 
+  /** Vrai si les ombres et l'occlusion de l'image précédente ne sont plus valables (écart de plus d'un vingtième de pixel). */
+  private stale(near: boolean) {
+    const d = this.drawn
+    const c = this.rig.camera
+    const sun = shared.uSunDir.value
+    const p = c.projectionMatrix.elements
+    lens.set(p[0], p[5], p[8], p[9])
+    let version = 0
+    for (const l of this.layers) version += l.version ?? 0
+    if (d.view === this.view && d.version === version && d.near === near && d.lens.equals(lens) && d.pos.distanceTo(c.position) < this.rig.now.distance * 1e-5 && Math.abs(d.quat.dot(c.quaternion)) > 1 - 1e-11 && d.sun.distanceToSquared(sun) < 1e-7) return false
+    d.view = this.view
+    d.version = version
+    d.near = near
+    d.lens.copy(lens)
+    d.pos.copy(c.position)
+    d.quat.copy(c.quaternion)
+    d.sun.copy(sun)
+    return true
+  }
+
   /** Sélectionne ce qui se trouve sous le pixel (x, y) du canvas : le plus proche, toutes couches confondues. */
   pick(x: number, y: number) {
     const width = this.el.clientWidth
@@ -196,6 +262,12 @@ export class Engine {
       const h = l.object.visible ? l.pick?.({ ray: this.ray.ray, x, y, width, height, camera: this.rig.camera }) : null
       if (h && (!best || h.distance < best.distance)) best = h
     }
+    // Aucune couche ne teste le sol : un relief qui coupe le rayon cache ce qui est derrière
+    const v = new THREE.Vector3()
+    for (let d = 20; best && d < best.distance - 30; d += 20) {
+      this.ray.ray.at(d, v)
+      if (this.terrain.at(v.x, -v.z) > v.y + 4) best = null
+    }
     useApp.getState().setLive({ selection: best?.selection ?? null })
   }
 
@@ -204,6 +276,7 @@ export class Engine {
   }
 
   dispose() {
+    this.over = true
     cancelAnimationFrame(this.raf)
     this.unsub()
     this.ro.disconnect()

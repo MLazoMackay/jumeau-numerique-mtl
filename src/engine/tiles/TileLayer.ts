@@ -1,7 +1,8 @@
 import * as THREE from 'three'
 import type { Engine } from '../Engine'
 import type { Frame, Layer } from '../types'
-import type { TileData } from './codec'
+import { fetchData, type TileData } from './codec'
+import { ANNULE } from './loader'
 
 export interface Manifest {
   layer: string
@@ -36,6 +37,8 @@ export interface TileLayerOptions {
   refine?: number
   /** au-delà de cette distance caméra-tuile (m), la couche ne dessine rien */
   maxDistance?: number
+  /** charge aussi les racines hors champ, à toute distance : un fond prêt dès qu'on dézoome */
+  prefetch?: boolean
   /** construit l'objet three.js : repère local centré sur la tuile, voir ARCHITECTURE.md */
   build: (data: TileData, ctx: TileCtx, engine: Engine) => THREE.Object3D | null
   /** appelé chaque image pour chaque tuile visible */
@@ -48,6 +51,12 @@ const key = (lod: number, tx: number, ty: number) => `${lod}/${tx}_${ty}`
 const tmpV = new THREE.Vector3()
 
 /**
+ * Rang de téléchargement, le plus bas part en premier. `seen` : dans le champ, ou sœur d'une tuile du champ (un parent n'est
+ * remplacé que par tous ses enfants). Celles-là d'abord, de la plus grossière à la plus fine, puis de la plus proche à la plus loin.
+ */
+export const rank = (lod: number, d: number, seen: boolean) => (!seen ? d * 4 + 2000 : lod ? d * 0.02 - lod * 1000 : d)
+
+/**
  * Couche tuilée générique : quadtree 500 m à 4 km, chargement prioritaire, parent affiché tant que les
  * enfants ne sont pas prêts, éviction LRU. Les objets sont placés au centre de la tuile :
  * position = (cx, 0, -cy).
@@ -56,6 +65,7 @@ export class TileLayer implements Layer {
   readonly id: string
   readonly object = new THREE.Group()
   manifest?: Manifest
+  version = 0
   protected engine!: Engine
   private nodes = new Map<string, Node>()
   private roots: Node[] = []
@@ -63,6 +73,8 @@ export class TileLayer implements Layer {
   private bytes = 0
   private frame = 0
   private loading = 0
+  /** demandées, pas encore reçues */
+  private waiting = new Set<Node>()
   private buildQueue: { node: Node; data: TileData }[] = []
 
   constructor(protected o: TileLayerOptions) {
@@ -73,7 +85,7 @@ export class TileLayer implements Layer {
 
   async init(engine: Engine) {
     this.engine = engine
-    const r = await fetch(`${engine.dataUrl}/${this.id}/manifest.json`)
+    const r = await fetchData(`${engine.dataUrl}/${this.id}/manifest.json`)
     if (!r.ok) {
       console.warn(`Couche ${this.id} : aucune donnée (${r.status})`)
       return
@@ -119,15 +131,21 @@ export class TileLayer implements Layer {
     this.build()
     const next = new Set<Node>()
     if (this.object.visible) for (const r of this.roots) this.visit(r, f, next)
-    for (const n of this.shown) if (!next.has(n) && n.object) n.object.visible = false
+    for (const n of this.shown) if (!next.has(n) && n.object) {
+      n.object.visible = false
+      this.version++
+    }
     for (const n of next) {
       if (!this.shown.has(n)) {
         n.object!.visible = true
         n.shownAt = performance.now()
+        this.version++
       }
       this.o.onVisible?.(n.object!, n, this.dist(n, f), f)
     }
     this.shown = next
+    // Plus demandée depuis quelques images (vol, zoom rapide) : elle laisse sa place dans la file
+    for (const n of this.waiting) if (n.used < this.frame - 5) this.engine.loader.cancel(n.job!)
     if (this.frame % 60 === 0) this.evict()
   }
 
@@ -137,7 +155,7 @@ export class TileLayer implements Layer {
   }
 
   /** Ajoute à `out` les tuiles à dessiner. Renvoie vrai si toute la zone est couverte. */
-  private visit(n: Node, f: Frame, out: Set<Node>): boolean {
+  private visit(n: Node, f: Frame, out: Set<Node>, parentInView = false): boolean {
     const d = this.dist(n, f)
     if (this.o.maxDistance && d > this.o.maxDistance * f.engine.detail) return true
     const inView = f.engine.frustum.intersectsBox(n.box)
@@ -146,10 +164,11 @@ export class TileLayer implements Layer {
     if (refine) {
       const sub = new Set<Node>()
       let ok = true
-      for (const c of n.children) ok = this.visit(c, f, sub) && ok
+      for (const c of n.children) ok = this.visit(c, f, sub, inView) && ok
       if (ok || !n.exists || n.state !== 'prete') {
         for (const s of sub) out.add(s)
-        if (!ok && n.exists && n.state === 'vide' && sub.size === 0) this.request(n, d + n.size)
+        // Rien à montrer encore, ou un enfant en échec : le parent part aussi, et reste demandé tant que ses enfants n'y sont pas tous
+        if (!ok && n.exists && n.state !== 'prete' && (n.state !== 'vide' || sub.size === 0 || n.children.some((c) => c.state === 'erreur'))) this.request(n, rank(n.lod, d, inView || parentInView))
         return ok
       }
       out.add(n)
@@ -157,15 +176,17 @@ export class TileLayer implements Layer {
       return true
     }
     if (!n.exists) return true
-    n.used = this.frame
     if (n.state === 'prete') {
+      n.used = this.frame
       if (n.object) out.add(n)
       return true
     }
-    this.request(n, inView ? d : d * 4 + 2000)
+    // Racine lointaine et hors champ : ni image ni ombre à en tirer. Plus bas dans l'arbre, une tuile hors champ peut porter ombre dans l'image.
+    if (!this.o.prefetch && !inView && n.lod === (this.o.rootLod ?? 3) && d > n.size * 2) return true
+    this.request(n, rank(n.lod, d, inView || parentInView))
     // En dézoomant : garder les enfants déjà chargés en attendant le parent.
     for (const c of n.children) if (c.state === 'prete' && c.object) out.add(c)
-    return n.state === 'erreur'
+    return false
   }
 
   private request(n: Node, priority: number) {
@@ -176,16 +197,21 @@ export class TileLayer implements Layer {
     }
     if (n.state === 'erreur' && performance.now() < n.retryAt) return
     n.state = 'attente'
+    n.used = this.frame
+    this.waiting.add(n)
     this.loading++
     const { id, promise } = this.engine.loader.request(`${this.engine.dataUrl}/${this.id}/${n.lod}/${n.key}.bin`, priority)
     n.job = id
     promise.then(
       (data) => {
         this.loading--
+        this.waiting.delete(n)
         this.buildQueue.push({ node: n, data })
       },
-      () => {
+      (e: Error) => {
         this.loading--
+        this.waiting.delete(n)
+        if (e.message === ANNULE) return void (n.state = 'vide')
         n.state = 'erreur'
         n.retryAt = performance.now() + 8000
       },
@@ -207,6 +233,12 @@ export class TileLayer implements Layer {
           })
           this.object.add(obj)
           obj.updateMatrixWorld(true)
+          // Tri par boîte : la sphère d'une tuile de 1 à 4 km déborde largement du cadre
+          obj.traverse((c) => {
+            const m = c as THREE.Mesh
+            const b = m.geometry?.boundingBox?.clone().applyMatrix4(m.matrixWorld)
+            if (b) m.intersectsFrustum = (f) => f.intersectsBox(b)
+          })
           obj.visible = false
           n.object = obj
         }

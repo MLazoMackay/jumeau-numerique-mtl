@@ -96,12 +96,12 @@ class Fleet {
     L[a + 2] = rgb & 255
   }
 
-  commit(cast: boolean) {
+  commit(cast: boolean, warm: boolean) {
     const at = [this.matrix, this.inst, this.line]
     for (const m of this.meshes) {
-      m.visible = this.n > 0
+      m.visible = this.n > 0 || warm
       m.count = this.n
-      m.castShadow = cast
+      m.castShadow = cast || warm
     }
     if (!this.n) return
     for (let i = 0; i < 3; i++) {
@@ -126,6 +126,8 @@ export default class TransitLayer implements Layer {
   readonly object = new THREE.Group()
   /** horaire compilé, lu aussi par l'interface */
   timetable?: Timetable
+  moving = false
+  private casting = false
   /** durée lissée de la mise à jour, ms, et véhicules dessinés */
   readonly stats = { ms: 0, vehicles: 0, cars: 0 }
 
@@ -172,6 +174,7 @@ export default class TransitLayer implements Layer {
     this.follow = new Follow(engine)
     this.follow.onStop = () => useApp.getState().setTransit({ follow: null })
     const tt = await loadTimetable(engine.dataUrl)
+    await engine.relief // tracés et repères de stations sont posés au sol une fois pour toutes
     this.rgb = tt.lines.map((l) => parseInt(l.color.slice(1), 16))
     this.timetable = tt
     this.spots = stationSpots(tt, (i) => this.way(i))
@@ -180,6 +183,11 @@ export default class TransitLayer implements Layer {
     tt.onload = (id) => this.loaded(id)
     this.lines.buildRail()
     this.loaded('rail')
+    // Toutes les livrées dès le départ : une rame qui entre dans le champ ne doit rien compiler
+    for (const k of Object.keys(CAP) as CarKind[]) {
+      this.fleet(k, false)
+      if (k !== 'bus' && k !== 'articFront' && k !== 'articRear') this.fleet(k, true)
+    }
     engine.renderer.compile(this.object, engine.rig.camera, engine.scene)
   }
 
@@ -285,8 +293,16 @@ export default class TransitLayer implements Layer {
       if (tr.follow !== null && this.pending() === 0) useApp.getState().setTransit({ follow: null })
     }
     const cast = D < 2600 && engine.view.shadows
-    for (const x of this.fleets.values()) x.commit(cast)
-    for (const x of this.ghosts.values()) x.commit(false)
+    const { warm } = engine
+    const before = this.casting
+    this.casting = false
+    for (const x of this.fleets.values()) {
+      x.commit(cast, warm)
+      if (cast && x.n) this.casting = true
+    }
+    // Une image de plus après le dernier véhicule : sinon son ombre resterait au sol
+    this.moving = this.casting || before
+    for (const x of this.ghosts.values()) x.commit(false, warm)
     this.pills.commit()
     this.stats.vehicles = this.seenN
 

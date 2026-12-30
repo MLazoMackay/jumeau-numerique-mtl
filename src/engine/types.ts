@@ -35,5 +35,9 @@ export interface Layer {
   pending?(): number
   /** renvoie ce qui se trouve sous le clic et sa distance à la caméra, ou null */
   pick?(p: Pick): { distance: number; selection: Selection } | null
+  /** augmente quand la géométrie fixe affichée change : ombres et occlusion sont alors refaites */
+  readonly version?: number
+  /** vrai si la couche projette des ombres qui bougent d'elles-mêmes */
+  readonly moving?: boolean
   dispose?(): void
 }

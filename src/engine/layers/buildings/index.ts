@@ -50,6 +50,7 @@ export default class BuildingLayer extends TileLayer {
         // La sphère subit l'échelle (q, 1/64, q) : son rayon est multiplié par la plus grande des deux
         const radius = Math.hypot((x1 - x0) * q, (z1 - z0) * q, ymax - ymin) / 2 / Math.max(q, 1 / 64)
         g.boundingSphere = new THREE.Sphere(new THREE.Vector3((x0 + x1) / 2, (ymin + ymax) * 32, (z0 + z1) / 2), radius)
+        g.boundingBox = new THREE.Box3(new THREE.Vector3(x0, ymin * 64, z0), new THREE.Vector3(x1, ymax * 64, z1))
         const m = new THREE.Mesh(g, cityMaterial('building'))
         m.scale.set(q, 1 / 64, q)
         // Au LOD 3 (6 km et plus), les ombres font moins d'un pixel
@@ -66,7 +67,8 @@ export default class BuildingLayer extends TileLayer {
     super.update(f)
     // La surbrillance suit la sélection de l'interface, y compris quand on la ferme
     const id = useApp.getState().live.selection?.id ?? null
-    if (id !== this.marked) this.highlight(id)
+    // Tuile évincée puis rechargée : la surbrillance est partie avec l'ancien objet (mark.parent), détaché de la couche
+    if (id !== this.marked || (id?.startsWith(PREFIX) && !this.mark?.parent?.parent)) this.highlight(id)
   }
 
   pick(p: Pick) {

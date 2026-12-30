@@ -56,9 +56,21 @@ function undelta(raw: Uint8Array, d: Desc): TypedArray {
   return out
 }
 
+/** Version des données, donnée par la publication (.github/workflows/pages.yml). Absente en développement. */
+const VERSION = import.meta.env?.VITE_DONNEES as string | undefined
+
+/** Lit un fichier de public/data. Son adresse porte la version des données : le navigateur ressert sa copie sans rien redemander. */
+export async function fetchData(url: string, signal?: AbortSignal) {
+  if (!VERSION) return fetch(url, { signal })
+  const u = `${url}?v=${VERSION}`
+  const r = await fetch(u, { signal, cache: 'force-cache' })
+  // Une absence gardée en cache (déploiement en cours) ne doit pas être resservie
+  return r.ok ? r : fetch(u, { signal, cache: 'reload' })
+}
+
 /** Télécharge puis décompresse (gzip dans le fichier, indépendamment de l'hébergeur). */
 export async function fetchTile<M = TileMeta>(url: string, signal?: AbortSignal): Promise<TileData<M>> {
-  const r = await fetch(url, { signal })
+  const r = await fetchData(url, signal)
   if (!r.ok || !r.body) throw new Error(`${r.status} ${url}`)
   const raw = await r.arrayBuffer()
   const b = new Uint8Array(raw, 0, 2)

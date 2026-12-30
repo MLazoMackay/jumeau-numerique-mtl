@@ -4,11 +4,15 @@ Une entité = (polygone, code, priorité, niveaux). En cas de recouvrement, la p
 code = classe de sol + 32 * surface. Surface : 0 terrain, 1 fleuve et rivières, 2 canaux, 3 quais sur pilotis,
 10 + n : plan d'eau fermé à l'altitude (n / 20 - 100) m. Deux surfaces voisines d'altitudes différentes sont reliées par un mur.
 niveaux : masque de bits des LOD où l'entité existe.
+
+Chaussées : polygones de la Ville dans l'agglomération, rubans d'Overture ailleurs et là où la Ville n'a rien (missing()).
+Écrit aussi : champs.npz (niveaux d'eau), ajouts.pkl (ces rubans, pour structures), a_refaire.json (tuiles touchées, pour --maj).
 """
 import ctypes
 import gc
 import json
 import pickle
+from collections import Counter
 
 import numpy as np
 import pyarrow as pa
@@ -16,18 +20,19 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import shapely
 import shapely.ops
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 from shapely import STRtree
 
 from ..common.dtm import DTM
-from ..common.geo import EXTENT, geoms_lonlat_to_local
-from ..common.tiles import CLASSES, WORK
+from ..common.geo import EXTENT, agglomeration, geoms_lonlat_to_local
+from ..common.tiles import CLASSES, SIZES, WORK
 
 C = CLASSES["ground"]
 OUT = WORK / "ground"
 RIVER, CANAL, PIER = 32, 64, 96
 SIZE, MARGIN = 4000, 120
 L0, L1, L2, L3 = 1, 2, 4, 8
-AGGLO = WORK.parent / "trees" / "ov" / "agglo.geojson"
 
 # Priorités, de la plus forte à la plus faible
 P = dict(marking=100, road=90, curb=85, service=80, pool=78, rail=76, cycleway=72, path=70, pier=68, pitch=65, runway=64, apron=63,
@@ -39,12 +44,6 @@ RANK = {k: i for i, k in enumerate(["living_street", "residential", "unclassifie
 # Largeurs (m) des rues tirées des axes : LOD 1 hors de l'agglomération, LOD 2 et LOD 3 partout
 WIDTH = {"motorway": (13, 16, 26), "trunk": (12, 15, 24), "primary": (12, 15, 22), "secondary": (11, 13, 19), "tertiary": (10, 11, 15),
          "residential": (8, 9, 0), "unclassified": (8, 9, 0), "living_street": (7, 8, 0)}
-
-
-def agglo():
-    g = json.loads(AGGLO.read_text("utf8"))
-    fs = g["features"] if g["type"] == "FeatureCollection" else [g]
-    return shapely.union_all(geoms_lonlat_to_local(np.array([shapely.from_geojson(json.dumps(f.get("geometry", f))) for f in fs])))
 
 
 def trim():
@@ -128,6 +127,13 @@ def cut_flagged(g, col, names):
     return np.array(out, dtype=object), np.array(idx, int)
 
 
+def only_flagged(g, col, names):
+    """L'inverse de cut_flagged : les portions portant un des drapeaux."""
+    out = [shapely.ops.substring(line, *(r["between"] or [0, 1]), normalized=True) for line, rules in zip(g, col)
+           for r in (rules if rules is not None else []) if names & set(r["values"] or [])]
+    return np.array(out, dtype=object)
+
+
 # ---------------------------------------------------------------- Ville : actifs de voirie
 
 def city(F, seg, zone):
@@ -138,7 +144,15 @@ def city(F, seg, zone):
     s = {k: v.astype(str) for k, v in d.items()}
     ground = np.char.find(s["POSITION_REF"], "(5)") >= 0
     ground |= np.char.find(s["POSITION_REF"], "(6)") >= 0
+    paved = np.isin(s["ACTIF_VOIRIE"], ["VOI_CHAUSSEE_S_C22", "VOI_INTERSECTION_S_N12"])
+    deck = paved & np.isin(np.char.partition(s["POSITION_REF"], "(")[:, 2].astype("U1"), ["1", "2", "3"])
+    deck, paved = valid(g[deck]), paved[ground]
     g, s = g[ground], {k: v[ground] for k, v in s.items()}
+    fill, stale = missing(F, seg, valid(g[paved]), s["CATEGORIECHAUSSEE_REF"][paved], deck)
+    keep = np.ones(len(g), bool)
+    keep[np.flatnonzero(paved)[stale]] = False
+    F.add(valid(g[~keep]), C["grass"], P["park"] + 1, L0 | L1)
+    g, s = g[keep], {k: v[keep] for k, v in s.items()}
     kind, cat, use = s["ACTIF_VOIRIE"], s["CATEGORIECHAUSSEE_REF"], s["UTILISATION_REF"]
     lane, inter = kind == "VOI_CHAUSSEE_S_C22", kind == "VOI_INTERSECTION_S_N12"
     code = np.full(len(g), C["sidewalk"], "i4")
@@ -190,7 +204,136 @@ def city(F, seg, zone):
     e = shapely.intersection(shapely.boundary(ga[i]), shapely.buffer(gb[j], 0.05))
     F.add(shapely.buffer(shapely.simplify(e[shapely.length(e) > 8], 0.15), 0.14, cap_style="flat"), C["marking"], "marking", L0)
     lanes = lane & np.isin(code, [C["street"], C["arterial"], C["motorway"]])
-    return g[lanes], g[lane | inter]
+    return np.concatenate([g[lanes], fill]), np.concatenate([g[lane | inter], fill])
+
+
+# ---------------------------------------------------------------- Rues absentes des polygones de la Ville
+
+MINOR = ["living_street", "residential", "unclassified", "tertiary"]
+
+
+def heading(lines, pts):
+    """Direction (n, 2) des lignes au plus près des points."""
+    s = shapely.line_locate_point(lines, pts)
+    d = shapely.get_coordinates(shapely.line_interpolate_point(lines, s + 2)) - shapely.get_coordinates(shapely.line_interpolate_point(lines, np.maximum(s - 2, 0)))
+    return d / np.maximum(np.hypot(*d.T), 1e-6)[:, None]
+
+
+def underpass(ax, bridge, deck):
+    """Tabliers percés là où un axe au sol croise un axe de pont : la rue passe dessous."""
+    if not len(deck) or not len(bridge):
+        return deck
+    q, k = STRtree(bridge).query(ax, predicate="intersects")
+    p = shapely.point_on_surface(shapely.intersection(ax[q], bridge[k]))
+    m = np.abs((heading(ax[q], p) * heading(bridge[k], p)).sum(1)) < .9
+    # Vingt-cinq mètres de part et d'autre : la voie et ses accotements sont des polygones distincts
+    path = shapely.buffer(shapely.intersection(ax[q[m]], shapely.buffer(p[m], 25)), 4)
+    out = deck.copy()
+    q, k = STRtree(deck).query(path, predicate="intersects")
+    for x in np.unique(k):
+        out[x] = shapely.difference(deck[x], shapely.union_all(path[q[k == x]]))
+    return out[~shapely.is_empty(out)]
+
+
+def gaps(ax, cls, half, paved, deck, idle):
+    """Portions d'axes sans chaussée : (lignes, indices d'axe). paved, deck : chaussées au sol et sur ponts ; idle : chaussées sans axe."""
+    every = np.concatenate([paved, deck])
+    tree = STRtree(every)
+    q, k = tree.query(ax, predicate="intersects")
+    on = np.bincount(q, shapely.length(shapely.intersection(ax[q], every[k])), len(ax))
+    run, idx = [], []
+    for i in np.flatnonzero(shapely.length(ax) - on > 3):
+        near = every[tree.query(ax[i], predicate="dwithin", distance=2)]
+        p = shapely.get_parts(shapely.difference(ax[i], shapely.union_all(shapely.buffer(near, 2, quad_segs=2))) if len(near) else ax[i])
+        p = p[shapely.length(p) > 3]
+        run.append(p), idx.append(np.full(len(p), i))
+    if not sum(map(len, run)):
+        return np.empty(0, object), np.empty(0, int)
+    run, idx = np.concatenate(run), np.concatenate(idx)
+    h, L = half[idx], shapely.length(run)
+    ends = shapely.points(np.stack([shapely.get_coordinates(shapely.get_point(run, e)) for e in (0, -1)]))
+    # Longueur continue : les bouts qui se touchent forment une chaîne
+    a, b = STRtree(ends.ravel()).query(ends.ravel(), predicate="dwithin", distance=1)
+    chain = connected_components(coo_matrix((np.ones(len(a)), (a % len(run), b % len(run))), (len(run),) * 2), directed=False)[1]
+    long = np.bincount(chain, L)[chain] >= 25
+    # Points tous les 3 m : distance à la chaussée la plus proche (hors des bouts, qui la rejoignent) et à la chaussée sans axe
+    n = np.maximum(3, (L // 3).astype(int))
+    i = np.repeat(np.arange(len(run)), n)
+    u = (np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n) + .5) / n[i]
+    p = shapely.line_interpolate_point(run[i], u, normalized=True)
+    dist = lambda g: shapely.distance(p, g[STRtree(g).nearest(p)]) if len(g) else np.full(len(p), 1e3)
+    inner = (np.minimum(u, 1 - u) * L[i] > h[i] + 3) | (np.abs(u - .5) < .5 / n[i] + 1e-9)
+    along = np.bincount(i, (dist(paved) < h[i] + 3) & inner, len(run)) / np.bincount(i, inner, len(run))
+    own = np.array([np.median(x) for x in np.split(dist(idle), np.cumsum(n)[:-1])])
+    keep = long & ~(np.isin(cls[idx], MINOR) & (along >= .6)) & (own >= 5)
+    for _ in range(3):  # un raccord court au bout d'un tronçon gardé reste avec lui
+        if keep.any():
+            touch = np.zeros(ends.shape, bool)
+            touch.flat[STRtree(run[keep]).query(ends.ravel(), predicate="dwithin", distance=1)[0]] = True
+            keep |= long & (L < 40) & touch.any(0)
+    return run[keep], idx[keep]
+
+
+def missing(F, seg, paved, cat, deck):
+    """Rubans d'Overture là où la Ville n'a aucune chaussée : rues plus récentes que ses polygones, aéroport, port, rues privées.
+
+    paved, cat : chaussées et intersections au sol, catégorie ; deck : chaussées sur ponts (couche structures).
+    Une portion d'axe à plus de 2 m de toute chaussée est un manque, sauf : bout isolé de moins de 25 m ; petite rue qui longe
+    une chaussée (axe en double) ; axe décalé de sa propre chaussée, reconnue à ce qu'aucun axe ne la parcourt.
+    Une chaussée d'autoroute sans axe au bord d'un nouveau grand axe est un ancien tracé : elle est retirée.
+    Renvoie (chaussées ajoutées, pour le marquage ; masque de `paved` à retirer). Écrit aussi ces rubans dans ajouts.pkl.
+    """
+    ax, cls = seg["g"], seg["cls"]
+    half = np.array([WIDTH[c][0] for c in cls]) * np.where(seg["link"], .65, 1) / 2
+
+    def walked(lines):
+        q, k = STRtree(lines).query(paved, predicate="intersects")
+        return np.bincount(q, shapely.length(shapely.intersection(paved[q], lines[k])), len(paved)) > .075 * shapely.length(paved)
+    deck = underpass(ax, seg["bridge"], deck)
+    side = np.isin(cat, ["Autoroute accotement", "Bretelle accotement"])
+    by_road = walked(ax)
+    idle = ~side & (cat != "Ruelle") & (shapely.area(paved) > 40) & ~by_road & ~walked(seg["service"])
+    run, idx = gaps(ax, cls, half, paved, deck, paved[idle])
+    stale, big = np.zeros(len(paved), bool), ~np.isin(cls[idx], MINOR)
+    if big.any():
+        zone = shapely.union_all(shapely.buffer(run[big], 30, quad_segs=2))
+        shapely.prepare(zone)
+        j = np.flatnonzero(~by_road & np.isin(cat, ["Autoroute", "Bretelle"]) & (shapely.area(paved) > 200) & shapely.intersects(zone, paved))
+        stale[j[shapely.area(shapely.intersection(paved[j], zone)) > .5 * shapely.area(paved[j])]] = True
+    if stale.any():
+        # Un accotement suit la voie qu'il borde le plus
+        j, lanes = np.flatnonzero(side), np.flatnonzero(~side)
+        q, k = STRtree(paved[lanes]).query(paved[j], predicate="dwithin", distance=.1)
+        s = shapely.length(shapely.intersection(shapely.boundary(paved[j[q]]), shapely.buffer(paved[lanes[k]], .1)))
+        old = stale[lanes[k]]
+        stale[j] = np.bincount(q, s * old, len(j)) > np.bincount(q, s * ~old, len(j))
+        # Le nouvel axe croisait peut-être l'ancien tracé : ces portions manquent maintenant aussi
+        run, idx = gaps(ax, cls, half, paved[~stale], deck, paved[idle & ~stale])
+    h, c = half[idx], cls[idx]
+    code = np.array([C[ROAD_CLASS[x]] for x in c], int)
+    line = shapely.simplify(run, .3)
+    # Le bord du ruban cède aux trottoirs et bordures de la Ville, son coeur les traverse
+    F.add(shapely.buffer(line, h, quad_segs=3), code, P["curb"] - 1, L0 | L1)
+    F.add(shapely.buffer(line, h - 1.2, quad_segs=3), code, [P["curb"] + 1 + RANK[x] // 3 for x in c], L0 | L1)
+    # Grands axes : rives blanches à 1,5 m du bord, sauf dans les convergences
+    wide = np.isin(c, ["motorway", "trunk"])
+    bed = shapely.buffer(line, np.where(wide, h - 1.5, h), cap_style="flat")
+    if wide.any():
+        w = np.flatnonzero(wide)
+        solid = np.concatenate([shapely.buffer(line, np.where(wide, h - 1.8, h)), paved[~stale], deck])
+        tree, edge = STRtree(solid), []
+        for s in (1, -1):
+            for j, e in zip(w, shapely.offset_curve(line[w], s * (h[w] - 1.5))):
+                o = tree.query(e, predicate="intersects")
+                o = o[o != j]
+                edge.append(shapely.difference(e, shapely.union_all(solid[o])) if len(o) else e)
+        edge = shapely.get_parts(np.array(edge, dtype=object))
+        F.add(shapely.buffer(edge[shapely.length(edge) > 8], .14, cap_style="flat"), C["marking"], "marking", L0)
+    with open(OUT / "ajouts.pkl", "wb") as f:  # lu par pipeline.structures : raccords des ponts à ces rues
+        pickle.dump({"wkb": shapely.to_wkb(shapely.buffer(line, h, cap_style="flat")), "code": code}, f)
+    print(f"rues absentes de la Ville : {shapely.length(run).sum() / 1e3:.1f} km", {x: round(float(shapely.length(run[c == x]).sum()) / 1e3, 1) for x in RANK},
+          f"; anciens tracés retirés : {stale.sum()}", flush=True)
+    return bed, stale
 
 
 # ---------------------------------------------------------------- Marquage
@@ -444,7 +587,8 @@ def segments(F, zone, greens):
     f = shapely.simplify(f, .3)
     for w, lod in ((2.4, L0 | L1), (4, L2), (6, L3)):
         far_axes.append((f if lod != L3 else shapely.simplify(f, 3), np.full(len(f), w), np.full(len(f), C["rail"]), np.full(len(f), P["rail"]), lod))
-    seg = {"g": low[low_in], "cls": low_cls[low_in]}
+    seg = {"g": low[low_in], "cls": low_cls[low_in], "link": link[low_in], "service": g_s,
+           "bridge": only_flagged(g[r][inside[r]], d["road_flags"][r][inside[r]], {"is_bridge"})}
     k = np.flatnonzero((subc == "crosswalk") & inside)
     return seg, g[k], far_axes
 
@@ -515,7 +659,7 @@ def thicken(axes, box):
 
 def run():
     (OUT / "blocs").mkdir(parents=True, exist_ok=True)
-    zone = agglo()
+    zone = agglomeration()
     F = Features()
     greens, crossings = overture(F, zone)
     trim()
@@ -530,7 +674,7 @@ def run():
     markings(F, seg, lanes, roads, walk, crossings)
     g, code, prio, lods = F.arrays()
     print("entités", mo(), len(g), flush=True)
-    tree = STRtree(g)
+    tree, todo = STRtree(g), {}
     x0, y0, x1, y1 = EXTENT
     for ty in range(y0 // SIZE, y1 // SIZE):
         for tx in range(x0 // SIZE, x1 // SIZE):
@@ -549,6 +693,53 @@ def run():
                 "lods": np.concatenate([lods[i], [x[3] for x in extra]]).astype("u1"),
                 "agglo": shapely.to_wkb(shapely.intersection(zone, box)),
             }
-            with open(OUT / "blocs" / f"{tx}_{ty}.pkl", "wb") as f:
-                pickle.dump(data, f)
+            f = OUT / "blocs" / f"{tx}_{ty}.pkl"
+            hit = touched(f, data, tx, ty)
+            if hit is not None and not any(hit):
+                continue  # bloc inchangé : sa date reste, les reliefs gardés par structures aussi
+            todo[f.stem] = hit
+            tmp = f.with_suffix(".tmp")
+            with open(tmp, "wb") as h:
+                pickle.dump(data, h)
+            tmp.replace(f)
+    old = load_todo()  # une mise à jour précédente peut être restée inachevée
+    for k, v in old.items():
+        w = todo.get(k, v)
+        todo[k] = v and w and [sorted({*a, *b}) for a, b in zip(v, w)]
+    save_todo(todo)
     (OUT / "pret").write_text("ok", "utf8")
+    print(f"{len(todo)} blocs changés, tuiles à refaire par LOD : {[sum(len(v[k]) for v in todo.values() if v) for k in range(4)]}", flush=True)
+
+
+# ---------------------------------------------------------------- Mise à jour partielle
+
+def load_todo():
+    """Tuiles à refaire par bloc : {bloc: [clés LOD 0, LOD 1, LOD 2, LOD 3]}, ou None pour un bloc entier."""
+    f = OUT / "a_refaire.json"
+    return json.loads(f.read_text("utf8")) if f.exists() else {}
+
+
+def save_todo(d):
+    (OUT / "a_refaire.json").write_text(json.dumps(d), "utf8")
+
+
+def touched(f, new, tx, ty, margin=40):
+    """Tuiles d'un bloc touchées par les entités ajoutées ou retirées. Marge : portée du lissage du relief sous les chaussées."""
+    if not f.exists():
+        return None
+    with open(f, "rb") as h:
+        old = pickle.load(h)
+    if old["agglo"] != new["agglo"]:
+        return None
+    a, b = (Counter(zip(d["wkb"].tolist(), d["code"].tolist(), d["prio"].tolist(), d["lods"].tolist())) for d in (old, new))
+    d = [*(a - b), *(b - a)]
+    out = [[] for _ in SIZES]
+    if d:
+        g, lods = shapely.from_wkb([x[0] for x in d]), np.array([x[3] for x in d])
+        for lod, s in enumerate(SIZES):
+            q, k = g[(lods >> lod) & 1 > 0], SIZE // s
+            if len(q):
+                x, y = (v.ravel() for v in np.meshgrid(np.arange(tx * k, (tx + 1) * k), np.arange(ty * k, (ty + 1) * k)))
+                i = STRtree(q).query(shapely.box(x * s - margin, y * s - margin, (x + 1) * s + margin, (y + 1) * s + margin), predicate="intersects")[0]
+                out[lod] = [f"{x[j]}_{y[j]}" for j in np.unique(i)]
+    return out

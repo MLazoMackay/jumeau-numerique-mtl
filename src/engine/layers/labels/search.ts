@@ -1,3 +1,5 @@
+import { fetchData } from '../../tiles/codec'
+
 export type SearchKind = 'rue' | 'arrondissement' | 'ville' | 'quartier' | 'parc' | 'eau' | 'lieu' | 'station'
 export interface SearchEntry {
   name: string
@@ -20,7 +22,7 @@ let cache: Promise<SearchEntry[]> | undefined
 
 /** Rues, quartiers, parcs, repères et stations, téléchargés au premier appel (environ 330 ko, 100 ko compressés). */
 export async function searchIndex(dataUrl = './data'): Promise<SearchEntry[]> {
-  cache ??= fetch(`${dataUrl}/labels/recherche.json`)
+  cache ??= fetchData(`${dataUrl}/labels/recherche.json`)
     .then((r) => {
       if (!r.ok) throw new Error(`Index de recherche : ${r.status}`)
       return r.json() as Promise<File>

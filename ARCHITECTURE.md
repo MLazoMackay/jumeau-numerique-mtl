@@ -33,7 +33,19 @@ Le mesh reçoit `scale = (q, 1/64, q)` ; `TileLayer` le place en `(cx, 0, -cy)`.
 `index` : u32. Triangles antihoraires vus de l'extérieur. Pas de normales : facettes calculées par dérivées écran.
 `meta.ymin` et `meta.ymax` (altitudes) sont obligatoires.
 
-**Sélection.** `TileLayer` : une tuile est subdivisée si `distance < taille * refine * detail`. Le parent reste affiché tant que les enfants ne sont pas prêts.
+**Sélection.** `TileLayer` : une tuile est subdivisée si `distance < taille * refine * detail`. Le parent reste affiché tant que les enfants ne sont pas tous prêts,
+échec de téléchargement compris (nouvel essai après 8 s). Une tuile en échec n'est jamais une zone couverte : s'il manque, son parent est redemandé.
+Exception : les étiquettes (`labels`, hors `TileLayer`) ont des niveaux additifs. Chaque ancre est rangée dans un seul niveau, selon la
+profondeur `d` jusqu'où elle peut paraître (`LEVEL_MIN` de `pipeline/labels.py`, `REACH` de `labels/index.ts`) : on charge tous les
+niveaux à portée, aucun n'en remplace un autre.
+
+**Téléchargement.** Un seul ordre pour toutes les couches, `rank()` : ce qui sert l'image d'abord, du plus grossier au plus fin, puis du plus
+proche au plus loin. Une tuile qui n'est plus demandée quitte la file. Hors champ, les racines lointaines ne sont pas chargées, sauf le sol
+(`prefetch`) : c'est le fond de carte du dézoom.
+
+**Version des données.** Tout fichier de `public/data` se lit par `fetchData` ou `fetchTile` (`codec.ts`). À la publication, l'adresse porte
+l'empreinte des données (`VITE_DONNEES`, posée par `pages.yml`) et le navigateur ressert sa copie sans revalider. En développement, la variable
+est absente et l'adresse est nue.
 
 ## Couches
 
@@ -52,9 +64,18 @@ elle lit les uniformes `shared` pour suivre les ambiances (jour, aube, coucher, 
 
 ## Contrat d'une couche
 
-`src/engine/types.ts` : `Layer { id, object, init?, update?, pending?, dispose? }`, enregistrée dans `src/engine/layers/index.ts`.
-Clic : une couche peut offrir `pick()` ; le moteur garde le résultat le plus proche et le publie dans `live.selection`.
+`src/engine/types.ts` : `Layer { id, object, version?, moving?, init?, update?, pending?, pick?, dispose? }`, enregistrée dans `src/engine/layers/index.ts`.
+Les `init()` partent ensemble, avant que le relief soit lu : attendre `engine.relief` avant tout appel à `engine.terrain.at`.
+Ombres et occlusion ne sont refaites que si la caméra, le soleil, un réglage de vue ou la géométrie changent. Une couche annonce donc toute
+géométrie fixe montrée ou cachée par `version++` (`TileLayer` s'en charge) et des ombres qui bougent seules par `moving`.
+Chauffe : au démarrage, une image est dessinée avec `engine.warm` ; un modèle qui n'apparaît que plus tard s'y montre à vide, sinon son
+programme se compile en plein zoom.
+Clic : une couche peut offrir `pick()` ; le moteur garde le résultat le plus proche, l'écarte si le relief le cache, et le publie dans
+`live.selection`. Une couche n'offre que ce qui est à l'écran (densité des arbres comprise). Distance 1 : dessiné par-dessus la ville.
 Transport : `src/engine/transit/types.ts` sépare l'horaire compilé (`TimetableApi`) du rendu 3D. Étiquettes : `src/engine/layers/labels/types.ts`.
+Stations : `layers/transit/align.ts` calcule leurs repères (`Spot`), au centre des voies, là où les rames s'arrêtent. Les coordonnées
+publiées ne servent que si aucun quai n'est connu. Une correspondance a plusieurs repères si ses lignes ne se touchent pas, mais un seul nom.
+Au terminus, `trimWay` arrête le trait exactement au repère.
 Règles : matériaux partagés, aucune allocation par image, respect de `engine.view` et `engine.detail`, ombres portées seulement si utiles.
 
 ## Budget (carte graphique dédiée, 1080p à 1440p, 60 images/s)
@@ -65,7 +86,27 @@ Règles : matériaux partagés, aucune allocation par image, respect de `engine.
 ## Temps
 
 Une seule horloge, `engine.simTime` (ms epoch), pilote les véhicules et le soleil réel. L'interface écrit par `setTime` et `setClock`.
+Une image compte pour une seconde réelle au plus : hors direct, l'horloge s'arrête quand l'onglet est caché, au lieu de sauter au retour.
 Les horaires sont en heure de Montréal (America/Toronto), avec les départs après minuit rattachés à la date de service de la veille.
+L'heure sautée au printemps n'existe pas : `versMs` (interface) et `montrealTime` (lien) la reportent après le changement ; le curseur
+recule par-dessus quand on le ramène en arrière.
+Règle de l'horaire (`pipeline/transit/allure.py`) : une source à la seconde garde sa seconde publiée ; une source à la minute garde sa minute
+publiée, et la seconde du départ y est choisie pour une allure plausible. Un tronçon impossible retarde le véhicule du strict nécessaire, mais
+l'heure affichée reste l'heure publiée.
+
+## Lien
+
+`#lat,lon,distance,cap,inclinaison` puis des paramètres, tous facultatifs. Lecture : `src/engine/hash.ts` ; écriture : `src/app/lib/lien.ts`.
+Un paramètre illisible ou coupé est ignoré : il ne doit jamais empêcher la carte de démarrer.
+
+| Paramètre | Effet |
+|---|---|
+| `lumiere` | `reel` (soleil de l'heure simulée) ou une ambiance : `jour`, `aube`, `coucher`, `soir`, `nuit` |
+| `soleil` | `azimut,hauteur` en degrés : soleil déplacé à la main dans l'ambiance |
+| `t`, `vitesse` | `AAAA-MM-JJTHH:MM`, heure de Montréal ; secondes simulées par seconde réelle, 0 = pause |
+| `transport` | modes affichés : `metro,bus,rem,train` |
+| `q`, `couches` | qualité (`basse`, `moyenne`, `elevee`) et couches chargées ; propres à la fenêtre, absents du lien partagé |
+| `ui=0` | la carte seule avec son attribution, pour les captures et l'intégration ; absent du lien partagé |
 
 ## Outils
 

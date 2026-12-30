@@ -80,15 +80,20 @@ MONUMENTS = {
     "grande-roue-montreal": ("Grande Roue de Montréal", "60 m, Vieux-Port, 2017.", {"roof": "metal", "paint": "lampe"}, {0: 11.7, 60: 71.9}, 0, 0),
 }
 # id : (nom, ligne, matériaux, modèles réunis, centile du MNS qui suit le tablier sous la charpente, épaisseur rigide sous le tablier)
+# Centile None : chaque modèle est une seule chaussée, son altitude vient de profil() (tabliers voisins ou étagés, charpentes opaques)
 PONTS = {
     "samuel-de-champlain": ("Pont Samuel-De Champlain", "Ouvert en 2019. 3,4 km, pylône de 168 m, corridor central du REM.",
                             {"steel": "metal", "paint": "marquage", "rail": "metal"}, ["samuel-de-champlain"], 20, 8),
     "pont-jacques-cartier": ("Pont Jacques-Cartier", "Pont cantilever ouvert en 1930.", {"steel": "acier_vert", "rail": "acier_vert"},
                              ["pont-jacques-cartier"] + [f"pont-jacques-cartier-{a}-{b}" for a in ("north", "south") for b in ("in", "out")], 10, 12),
     "pont-victoria": ("Pont Victoria", "Premier pont sur le Saint-Laurent à Montréal, 1859.", {"stone": "pierre_grise"}, ["pont-victoria"], 4, 3),
-    "pont-honore-mercier": ("Pont Honoré-Mercier", "Ouvert en 1934, doublé en 1963.", {"stone": "pierre_grise"}, ["pont-honore-mercier"], 30, 6),
+    "pont-honore-mercier": ("Pont Honoré-Mercier", "Ouvert en 1934, doublé en 1963.", {"stone": "pierre_grise"},
+                            [f"pont-honore-mercier-{a}" for a in ("upstream", "downstream", "laprairie_out", "laprairie_in")], None, 6),
     "pont-papineau-leblanc": ("Pont Papineau-Leblanc", "Pont à haubans ouvert en 1969.", {}, ["pont-papineau-leblanc"], 20, 4),
 }
+
+# Bouts du corridor du REM, en béton et non en chaussée : (gauche, droite) vu du pont vers la rive, mètres locaux
+CORRIDORS = {"samuel-de-champlain": [((1979.1, -3286.4), (1978.9, -3296.5)), ((5422.6, -3686.3), (5424.3, -3676.5))]}
 
 # Emprises Overture remplacées, vérifiées une à une sur le LiDAR (couverture par le modèle)
 EMPRISES = {
@@ -112,9 +117,15 @@ EMPRISES = {
 }
 
 
+def fichier(dossier, model, ext):
+    """Fiche ou fenêtre du MNS d'un modèle ; une partie de pont (pont-x-amont) utilise celles du pont entier."""
+    f = dossier / f"{model}{ext}"
+    return f if f.exists() or "-" not in model else fichier(dossier, model.rsplit("-", 1)[0], ext)
+
+
 def load(model, lod, over):
     """Triangles (n, 3, 3) : est, nord (m locaux), z du modèle ; classes (n,)."""
-    man = json.loads((SRC / f"{model}.json").read_text("utf8"))
+    man = json.loads(fichier(SRC, model, ".json").read_text("utf8"))
     x, y = lonlat_to_local(*man["origin"])
     tri, cls = [], []
     for p in read_glb(SRC / f"{model}-{'far' if lod else 'near'}.glb"):
@@ -157,7 +168,7 @@ def tablier(mid, lod, dtm):
     T, C, grids = [], [], []
     for m in models:
         t, c, _ = load(m, lod, over)
-        s = np.load(DSM / f"{m}.npz")
+        s = np.load(fichier(DSM, m, ".npz"))
         x0, y0, S = float(s["b"][0]), float(s["b"][1]), s["z"]
         h, w = S.shape
         near = t if not lod else load(m, 0, over)[0]
@@ -166,8 +177,14 @@ def tablier(mid, lod, dtm):
         on = nd.binary_closing(d > -100, np.ones((3, 3)), iterations=10 if m == "pont-victoria" else 6)
         d = d[tuple(nd.distance_transform_edt(d < -100, return_distances=False, return_indices=True))]
         core = nd.binary_erosion(on, iterations=3 if on.sum() > 5000 else 2) & np.isfinite(S)
-        delta = ecart(np.where(core, S - d, np.nan), pct)
-        delta = delta[tuple(nd.distance_transform_edt(~nd.binary_dilation(on, iterations=2), return_distances=False, return_indices=True))]
+        ligne = None
+        if pct is None:
+            ligne, u = profil(on, np.where(core, S, np.nan), x0, y0)
+            delta = np.where(on, np.interp(u, *ligne[2:]), 0) - np.where(on, d, 0)
+            on_ = on
+        else:
+            delta, on_ = ecart(np.where(core, S - d, np.nan), pct), nd.binary_dilation(on, iterations=2)
+        delta = delta[tuple(nd.distance_transform_edt(~on_, return_distances=False, return_indices=True))]
         ix = np.clip((t[..., 0] - x0).astype(int), 0, w - 1), np.clip((t[..., 1] - y0).astype(int), 0, h - 1)
         dz, dk = delta[ix[1], ix[0]], d[ix[1], ix[0]]
         z, g = t[..., 2], dtm.sample(t[..., 0], t[..., 1])
@@ -179,8 +196,117 @@ def tablier(mid, lod, dtm):
         t[..., 2] = np.where(road & (z <= dk + 0.5), np.maximum(t[..., 2], g + 0.12), t[..., 2])
         T.append(t)
         C.append(c)
-        grids.append((m, x0, y0, on, d + delta))
+        rt, rc = raccords(mid, t, c, dtm)
+        T += rt
+        C += rc
+        grids.append((m, x0, y0, on, d + delta, ligne))
     return np.concatenate(T), np.concatenate(C), grids
+
+
+def dalle(A, B, d, dtm, classe, portee=10.0, evase=2.5):
+    """Dalle de transition entre le bout d'un tablier (arêtes A vers B, sens antihoraire, direction d vers l'extérieur) et le sol, un peu
+    évasée. Vide si le tablier continue sur un autre ouvrage ou s'il est déjà au ras du sol."""
+    r = np.arange(0, portee + .1, 2)
+    u = (r / portee)[:, None]
+    # Bords libres : un sommet qui n'appartient qu'à une arête du bout
+    seul = lambda q, autre: ~(np.hypot(q[:, None, 0] - autre[None, :, 0], q[:, None, 1] - autre[None, :, 1]) < .02).any(1)
+    fa, fb = seul(A, B), seul(B, A)
+    cote = (B - A)[:, :2] / np.hypot(*(B - A)[:, :2].T)[:, None] * evase
+    xy = lambda q, o: q[:, :2] + r[:, None, None] * d + u[..., None] * o
+    sol = lambda q: dtm.sample(q[..., 0], q[..., 1])
+    ha, hb = sol(xy(A, 0 * cote)), sol(xy(B, 0 * cote))
+    fin = np.median(np.r_[ha[-2:].ravel(), hb[-2:].ravel()]) - np.median(np.r_[A[:, 2], B[:, 2]])
+    if abs(fin) > 1 or np.median(A[:, 2] - ha[:2].min(0)) < .25:
+        return [], []
+    ca, cb = xy(A, -cote * fa[:, None]), xy(B, cote * fb[:, None])
+    ga, gb = sol(ca), sol(cb)
+    za, zb = (np.maximum(q[:, 2] * (1 - u) + (h[-1] + .12) * u, np.maximum(h, g) + .12) for q, h, g in ((A, ha, ga), (B, hb, gb)))
+    za[0], zb[0] = A[:, 2], B[:, 2]
+    pa, pb = np.concatenate([ca, za[..., None]], -1), np.concatenate([cb, zb[..., None]], -1)
+    quad = lambda q0, q1, q2, q3: np.concatenate([np.stack([q0, q1, q2], -2), np.stack([q0, q2, q3], -2)]).reshape(-1, 3, 3)
+    bas = lambda q, g: np.concatenate([q[..., :2], np.minimum(g - .5, q[..., 2] - .1)[..., None]], -1)
+    T = [quad(pa[:-1], pa[1:], pb[1:], pb[:-1]),
+         quad(bas(pa, ga)[:-1, fa], bas(pa, ga)[1:, fa], pa[1:, fa], pa[:-1, fa]),  # joues
+         quad(pb[:-1, fb], pb[1:, fb], bas(pb, gb)[1:, fb], bas(pb, gb)[:-1, fb])]
+    print(f"  raccord au sol en {A[0, :2].round().tolist()}, largeur {np.hypot(*(B - A)[:, :2].T).sum():.0f} m", flush=True)
+    return T, [np.full(len(q), K[k], "u1") for q, k in zip(T, (classe, "beton", "beton"))]
+
+
+def raccords(mid, t, c, dtm):
+    """Bouts de tablier posés sur un remblai : le relief lissé plonge derrière la culée, avant le premier point du modèle, et laisse
+    une marche. Une dalle prolonge la chaussée jusqu'au sol, là où il est de nouveau à la hauteur du tablier.
+    Renvoie des listes de triangles et de classes."""
+    road = t[c == K["chaussee"]]
+    x0, y0 = np.floor(road[..., :2].min((0, 1))) - 6
+    w, h = (np.ceil(road[..., :2].max((0, 1))) + 6 - (x0, y0)).astype(int)
+    lab, n = nd.label(nd.binary_closing(zmax(road, x0, y0, 1.0, w, h) > -100, iterations=2))
+    p, i = np.unique(np.round(road.reshape(-1, 3), 2), axis=0, return_inverse=True)
+    i = i.reshape(-1, 3)
+    e = np.concatenate([i[:, [0, 1]], i[:, [1, 2]], i[:, [2, 0]]])
+    e = e[~np.isin(e[:, 0] * len(p) + e[:, 1], e[:, 1] * len(p) + e[:, 0])]  # contour, intérieur à gauche
+    a, b = p[e[:, 0]], p[e[:, 1]]
+    v = b - a
+    nrm = np.column_stack([v[:, 1], -v[:, 0]]) / np.maximum(np.hypot(v[:, 0], v[:, 1]), 1e-6)[:, None]
+    T, C = [], []
+    for k in range(1, n + 1):
+        on = lab == k
+        ligne = max(axe(on, np.zeros(on.shape), x0, y0), key=len, default=[]) if on.sum() > 400 else []
+        if len(ligne) < 10:
+            continue
+        ligne = np.array(ligne)[:, :2]
+        for bout, dedans in ((ligne[0], ligne[2:9]), (ligne[-1], ligne[-9:-2])):
+            d = bout - dedans.mean(0)
+            d /= np.hypot(*d)
+            s = (a[:, :2] - bout) @ d
+            m = (nrm @ d > .7) & (np.hypot(*(a[:, :2] - bout).T) < 40)
+            q = np.clip(((a + b)[:, :2] / 2 - 2 * d - (x0, y0)).astype(int), 0, (w - 1, h - 1))  # l'intérieur est bien ce tablier
+            m &= lab[q[:, 1], q[:, 0]] == k
+            m &= s > s[m].max(initial=-1e9) - 8
+            if m.any():
+                x, y = dalle(a[m], b[m], d, dtm, "chaussee")
+                T += x
+                C += y
+    for q0, q1 in CORRIDORS.get(mid, []):
+        v = t.reshape(-1, 3)
+        q0, q1 = (np.array([[*q, v[np.hypot(*(v[:, :2] - q).T) < .3, 2].max()]]) for q in (q0, q1))
+        d = np.array([(q1 - q0)[0, 1], -(q1 - q0)[0, 0]])
+        x, y = dalle(q0, q1, d / np.hypot(*d), dtm, "beton", evase=0)
+        T += x
+        C += y
+    return T, C
+
+
+def profil(on, s, x0, y0, pas=10.0, fenetre=170.0):
+    """Profil en long d'une chaussée seule. s : MNS au coeur du tablier, nan ailleurs.
+
+    Centile 35 du MNS par tranche de 10 m ; ce qui dépasse sur moins de 170 m (charpente, autre tablier au-dessus) est écarté par
+    ouverture morphologique, puis le profil lissé de pipeline.rails passe d'un bord à l'autre.
+    Renvoie (x, y, abscisses, altitudes) de l'axe et l'abscisse de chaque cellule du tablier.
+    """
+    import shapely
+    from types import SimpleNamespace
+    from .rails import solve
+    a = np.array(max(axe(on, np.zeros(on.shape), x0, y0), key=len))[:, :2]
+    a = np.concatenate([a[:1], nd.gaussian_filter1d(a, 2, axis=0, mode="nearest")[1:-1], a[-1:]])
+    ligne = shapely.LineString(a)
+    k = np.arange(0, int(ligne.length / pas) + 1) * ligne.length / int(ligne.length / pas)
+    xy = shapely.get_coordinates(shapely.line_interpolate_point(ligne, k))
+    y, x = np.nonzero(on)
+    u = np.zeros(on.shape)
+    u[y, x] = shapely.line_locate_point(ligne, shapely.points(x + x0 + .5, y + y0 + .5))
+    r = np.rint(u[y, x] / k[1]).astype(int)
+    v = s[y, x]
+    t = np.array([np.nanpercentile(q, 35) if (q := v[r == i]).size and np.isfinite(q).any() else np.nan for i in range(len(k))])
+    vu = np.isfinite(t)
+    t = np.interp(k, k[vu], t[vu])
+    n = int(fenetre / k[1]) | 1
+    bas = nd.grey_opening(np.pad(t, n, mode="edge"), n)[n:-n]
+    bon = vu & (t - bas < .6)
+    g = SimpleNamespace(xy=xy, rep=np.arange(len(k)), chains=[np.arange(len(k))], edges=np.column_stack([np.arange(len(k) - 1), np.arange(1, len(k))]))
+    for _ in range(4):
+        z = solve(g, t, bon.astype(float), bend=.005)
+        bon = vu & (np.abs(t - z) < .6)
+    return (xy[:, 0], xy[:, 1], k, z), u
 
 
 def ecart(d, pct, b=8):
@@ -242,9 +368,10 @@ def ponts_json(all_grids, dtm):
     emprises, axes = [], []
     for mid, grids in all_grids.items():
         polys = []
-        for m, x0, y0, on, z in grids:
+        for m, x0, y0, on, z, ligne in grids:
             polys += [shape(g) for g, v in shapes(on.astype("u1"), on, transform=Affine(1, 0, x0, 0, 1, y0)) if v]
-            axes += [{"pont": mid, "modele": m, "points": a} for a in axe(on, z, x0, y0) if len(a) > 3]
+            pts = axe(on, z, x0, y0) if ligne is None else [[[round(a, 1), round(b, 1), round(c, 2)] for a, b, c in zip(ligne[0].tolist(), ligne[1].tolist(), ligne[3].tolist())]]
+            axes += [{"pont": mid, "modele": m, "points": a} for a in pts if len(a) > 3]
         u = unary_union([p.buffer(1.5) for p in polys if p.area > 50]).buffer(-0.5).simplify(0.7)
         u = unary_union([u, lisieres(u)]).buffer(0.3).buffer(-0.3).simplify(0.3)
         geo = {"type": "MultiPolygon", "coordinates": [mapping(p)["coordinates"] for p in ([u] if u.geom_type == "Polygon" else u.geoms)]}

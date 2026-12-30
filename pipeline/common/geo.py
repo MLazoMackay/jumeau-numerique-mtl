@@ -38,6 +38,16 @@ def geoms_lonlat_to_local(geoms):
     return shapely.transform(geoms, lambda c: np.column_stack(lonlat_to_local(c[:, 0], c[:, 1])))
 
 
+def agglomeration():
+    """Polygone de l'agglomération de Montréal en mètres locaux (division administrative d'Overture, eau comprise)."""
+    import pyarrow.parquet as pq
+    import shapely
+    from .tiles import WORK
+    t = pq.read_table(WORK / "ov" / "division_area.parquet", columns=["names", "geometry"], filters=[("subtype", "=", "county")]).to_pandas()
+    g = [w for n, w in zip(t.names, t.geometry) if n["primary"] == "Agglomération de Montréal"]
+    return shapely.union_all(geoms_lonlat_to_local(shapely.from_wkb(g)))
+
+
 def crs_to_local(epsg_or_proj):
     """Transformeur (x, y) -> (lx, ly) depuis un CRS NAD83 projeté (ex. EPSG:2959, 2950, 32188)."""
     t = Transformer.from_crs(epsg_or_proj, CRS, always_xy=True)

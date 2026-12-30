@@ -18,10 +18,14 @@ export default class StructuresLayer extends TileLayer {
         g.setAttribute('aClass', new THREE.BufferAttribute(d.arrays.aClass, 1))
         g.setIndex(new THREE.BufferAttribute(d.arrays.index, 1))
         g.computeBoundingSphere()
+        g.computeBoundingBox()
         const m = new THREE.Mesh(g, cityMaterial('ground'))
         const q = ctx.size / 32000
         m.scale.set(q, 1 / 64, q)
-        m.castShadow = m.receiveShadow = true
+        // Au LOD 2 (plus de 5 km), l'ombre d'un viaduc est plus fine que le flou
+        m.castShadow = ctx.lod < 2
+        m.receiveShadow = true
+        m.renderOrder = 1 // avec le sol, voir ground/index.ts
         return m
       },
     })

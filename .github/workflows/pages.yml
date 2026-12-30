@@ -23,7 +23,11 @@ jobs:
         with:
           ref: donnees
           path: public/data
-      - run: rm -rf public/data/.git
+      # Empreinte du contenu, pas du commit : republier les mêmes données garde valides les copies des navigateurs
+      - name: Version des données
+        run: |
+          echo "VITE_DONNEES=$(git -C public/data rev-parse --short 'HEAD^{tree}')" >> "$GITHUB_ENV"
+          rm -rf public/data/.git
       - uses: actions/setup-node@v4
         with:
           node-version: 22

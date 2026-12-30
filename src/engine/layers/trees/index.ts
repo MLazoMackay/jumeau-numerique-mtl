@@ -18,8 +18,8 @@ export interface TreeTile {
   dhp?: Uint8Array
 }
 type Col = ArrayLike<number>
-/** Arbres dessinés en détail autour de la caméra. */
-const POOL = 8192
+/** Places du bassin des arbres proches : il en faut 19 000 au pire réglage (détail 200 %, champ de 60 degrés, écran 21:9). */
+const POOL = 24_576
 /** Rayons en mètres par unité de engine.detail : détail complet, ombre portée, géométrie moyenne */
 const NEAR = 640
 const SHADOW = 950
@@ -86,6 +86,9 @@ export default class TreesLayer extends TileLayer {
           }
           const g = instanced(new THREE.InstancedBufferAttribute(P, 4), new THREE.InstancedBufferAttribute(A, 4), level)
           g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, mid, 0), radius)
+          // Les houppiers débordent de la tuile : massifs grossis jusqu'à 3,5 fois, voir material.ts
+          const over = 60 / q
+          g.boundingBox = new THREE.Box3(new THREE.Vector3(-16000 - over, meta.ymin * 64, -16000 - over), new THREE.Vector3(16000 + over, (meta.ymax + 40) * 64, 16000 + over))
           const m = new THREE.Mesh(g, treeMaterial(false))
           m.customDepthMaterial = treeDepthMaterial()
           m.receiveShadow = true
@@ -110,6 +113,7 @@ export default class TreesLayer extends TileLayer {
     this.pool = new THREE.Mesh(instanced(this.pP, this.pA, 'near'), treeMaterial(true))
     this.pool.frustumCulled = false
     this.pool.receiveShadow = true
+    this.pool.customDepthMaterial = treeDepthMaterial()
     this.pool.visible = false
     this.object.add(this.pool)
   }
@@ -132,6 +136,8 @@ export default class TreesLayer extends TileLayer {
     this.nearTiles.length = 0
     super.update(f)
     this.fill(f)
+    this.pool.visible = this.pool.geometry.instanceCount > 0 || e.warm
+    this.pool.castShadow = e.warm
   }
 
   /** Niveau de géométrie, longueur du préfixe et ombres d'une tuile visible. */
@@ -212,7 +218,6 @@ export default class TreesLayer extends TileLayer {
         n++
       }
     }
-    this.pool.visible = n > 0
     this.pool.geometry.instanceCount = n
     for (const b of [this.pP, this.pA]) {
       b.clearUpdateRanges()
@@ -222,6 +227,6 @@ export default class TreesLayer extends TileLayer {
   }
 
   pick(p: Pick) {
-    return pickTree(p, this.visibleTiles(), (this.manifest?.species as string[] | undefined) ?? [])
+    return pickTree(p, this.visibleTiles(), (this.manifest?.species as string[] | undefined) ?? [], this.engine.detail, this.engine.view.treeDensity)
   }
 }

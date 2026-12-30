@@ -21,14 +21,19 @@ export function local(ms: number): Jour & { min: number } {
   return { y: p.year, m: p.month, d: p.day, min: p.hour * 60 + p.minute + p.second / 60 }
 }
 
-/** ms epoch d'une date locale et d'un nombre de minutes depuis minuit, changements d'heure compris. */
-export function versMs({ y, m, d }: Jour, min: number) {
+/**
+ * ms epoch d'une date locale et d'un nombre de minutes depuis minuit, changements d'heure compris.
+ * L'heure sautée au printemps n'existe pas : elle est reportée après le changement, ou avant si `apres` est faux.
+ */
+export function versMs({ y, m, d }: Jour, min: number, apres = true) {
   const utc = Date.UTC(y, m - 1, d) + min * 60_000
   const decalage = (ms: number) => {
     const l = local(ms)
     return Date.UTC(l.y, l.m - 1, l.d) + l.min * 60_000 - Math.floor(ms / 1000) * 1000
   }
-  return utc - decalage(utc - decalage(utc))
+  const a = utc - decalage(utc)
+  const b = utc - decalage(a)
+  return decalage(a) === decalage(b) ? b : apres ? Math.max(a, b) : Math.min(a, b)
 }
 
 export const cle = ({ y, m, d }: Jour) => `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`

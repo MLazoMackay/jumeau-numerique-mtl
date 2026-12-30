@@ -61,7 +61,8 @@ export class GlyphAtlas {
 
   /** À attendre avant de mettre du texte en page : sinon le canvas dessinerait avec la police de secours. */
   async load() {
-    await document.fonts.load(`${WEIGHT} ${FS}px 'Inter Variable'`, CHARSET).catch(() => undefined)
+    // Sans l'espace : tous les sous-ensembles de la police le contiennent, et le navigateur les téléchargerait tous
+    await document.fonts.load(`${WEIGHT} ${FS}px 'Inter Variable'`, CHARSET.trim()).catch(() => undefined)
     this.shape(G_DOT, (c, m) => c.arc(m, m, 28, 0, 7))
     this.shape(G_ECU_A, (c) => ecusson(c))
     this.shape(G_ECU_A_TOP, (c) => ecusson(c), CELL * 0.35)

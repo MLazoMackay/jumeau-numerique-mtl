@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { foot, stationSpots, trimWay } from '../src/engine/layers/transit/align'
 import { chance, CONSISTS, consistFor } from '../src/engine/layers/transit/fleet'
 import { ARTIC, AZUR, BUILD, BUS, type CarKind, EXO, MR73, REM } from '../src/engine/layers/transit/geometry'
-import { hhmm, lineName, tripOf, vehicleId } from '../src/engine/layers/transit/info'
+import { hhmm, lineName, stationInfo, tripOf, vehicleId } from '../src/engine/layers/transit/info'
 import { Coverage } from '../src/engine/layers/transit/lines'
 import { Cursor, makeWay } from '../src/engine/layers/transit/path'
 import { decode } from '../src/engine/tiles/codec'
@@ -118,6 +118,17 @@ describe('véhicules', () => {
   })
 })
 
+/** Horaire publié, métro, REM et trains seulement. */
+async function rail() {
+  const index = JSON.parse(readFileSync('public/data/transit/index.json', 'utf8')) as TimetableIndex
+  const tt = new Timetable(index, async (f) => {
+    const b = gunzipSync(readFileSync(`public/data/transit/${f}`))
+    return decode(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer) as never
+  })
+  await tt.load('rail')
+  return tt
+}
+
 describe('fiches', () => {
   it('nomme les lignes et les véhicules', () => {
     expect(lineName(line({}))).toBe('24 Sherbrooke')
@@ -126,16 +137,34 @@ describe('fiches', () => {
     expect(tripOf('s:abc')).toBeNull()
     expect(hhmm(Date.UTC(2027, 0, 11, 13, 5))).toBe('08\u00a0h\u00a005')
   })
+  it('annonce les deux prochains départs de chaque direction d\'une station, comme les GTFS bruts', async () => {
+    const tt = await rail()
+    const { boards } = JSON.parse(readFileSync('tests/transit_fixture.json', 'utf8')) as { boards: { station: string; time: string; ms: number; next: Record<string, number[]> }[] }
+    const none = { metro: false, bus: false, rem: false, train: false }
+    for (const b of boards) {
+      const st = tt.stations.find((x) => x.name === b.station)!
+      // 'mode|ligne|destination' -> destination telle qu'affichée ; les branches qui vont au même endroit sont réunies
+      const want = new Map<string, number[]>()
+      for (const [k, t] of Object.entries(b.next)) {
+        const to = k.split('|')[2].replace(/^A\d - |^Station /g, '').replace(/ -Zone B$/, '').replace('Longueuil-Université de Sherbrooke', 'Longueuil\u2013Université-de-Sherbrooke')
+        want.set(`Vers ${to}`, [...(want.get(`Vers ${to}`) ?? []), ...t])
+      }
+      const card = stationInfo(tt, st, tt.at(b.ms, none, false), b.ms)
+      expect(card.lines[0].label, b.station).toMatch(/^Lignes?$/)
+      expect(new Map(card.lines.slice(1).map((l) => [l.label, l.value])), `${b.station} ${b.time}`).toEqual(
+        new Map([...want].map(([k, t]) => [k, t.sort((x, y) => x - y).slice(0, 2).map(hhmm).join(', ')])),
+      )
+    }
+    // 5 h du matin : aucune rame ne roule encore vers Angrignon, la fiche annonce quand même les premiers départs
+    const early = Date.UTC(2027, 0, 13, 10, 0)
+    const card = stationInfo(tt, tt.stations.find((x) => x.name === 'Berri-UQAM')!, null, early)
+    expect(card.lines.find((l) => l.label === 'Vers Angrignon')?.value).toMatch(/^05\u00a0h\u00a0\d\d, 0[56]\u00a0h\u00a0\d\d$/)
+  })
 })
 
 describe('stations et terminus', () => {
   it('place chaque station au centre des voies et arrête les tracés aux terminus', async () => {
-    const index = JSON.parse(readFileSync('public/data/transit/index.json', 'utf8')) as TimetableIndex
-    const tt = new Timetable(index, async (f) => {
-      const b = gunzipSync(readFileSync(`public/data/transit/${f}`))
-      return decode(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer) as never
-    })
-    await tt.load('rail')
+    const tt = await rail()
     const ways = new Map<number, ReturnType<typeof makeWay>>()
     const way = (i: number) => ways.get(i) ?? (ways.set(i, makeWay(tt.path(i), () => 0, true)), ways.get(i)!)
     const spots = stationSpots(tt, way)

@@ -2,6 +2,7 @@ import type * as THREE from 'three'
 import type { Selection } from '../../../state/store'
 import type { TileCtx } from '../../tiles/TileLayer'
 import type { Pick } from '../../types'
+import { drawn, keepTrees, shown } from './fade'
 import type { TreeTile } from './index'
 
 const SOURCE = ['Inventaire des arbres publics', 'OpenStreetMap', 'Relevé LiDAR 2023']
@@ -9,8 +10,8 @@ const TYPE = ['Feuillu', 'Conifère', 'Arbre colonnaire']
 /** Au-delà, un arbre est trop petit à l'écran pour être visé */
 const REACH = 1200
 
-/** Premier houppier traversé par le rayon, parmi les arbres du LOD 0. Le houppier est assimilé à un ellipsoïde. */
-export function pickTree(p: Pick, tiles: (TileCtx & { object?: THREE.Object3D })[], species: string[]): { distance: number; selection: Selection } | null {
+/** Premier houppier traversé par le rayon, parmi les arbres du LOD 0 que la densité laisse à l'écran. Le houppier est assimilé à un ellipsoïde. */
+export function pickTree(p: Pick, tiles: (TileCtx & { object?: THREE.Object3D })[], species: string[], detail = 1, density = 1): { distance: number; selection: Selection } | null {
   const { origin: o, direction: d } = p.ray
   let best = REACH
   let hit: { t: TreeTile; i: number; key: string } | null = null
@@ -20,7 +21,9 @@ export function pickTree(p: Pick, tiles: (TileCtx & { object?: THREE.Object3D })
       const t = m.userData as TreeTile & { clump: boolean }
       if (t.clump) continue
       const q = m.scale.x
-      for (let i = 0; i < t.n; i++) {
+      // Rangs triés : au-delà, la densité réduit l'arbre à rien
+      const n1 = drawn(t.n, density, 1)
+      for (let i = 0; i < n1; i++) {
         const h = t.A[i * 4] * 0.2
         const r = Math.max(1, t.A[i * 4 + 1] * 0.1)
         // Repère où l'ellipsoïde est une sphère de rayon 1
@@ -36,7 +39,7 @@ export function pickTree(p: Pick, tiles: (TileCtx & { object?: THREE.Object3D })
         const disc = b * b - a * (x * x + y * y + z * z - 1)
         if (disc < 0) continue
         const s = (-b - Math.sqrt(disc)) / a
-        if (s > 0 && s < best) {
+        if (s > 0 && s < best && shown(keepTrees(s / detail) * density, t.A[i * 4 + 3] / 255) > 0.3) {
           best = s
           hit = { t, i, key: n.key }
         }

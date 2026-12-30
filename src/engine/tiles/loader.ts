@@ -1,12 +1,14 @@
 import type { TileData } from './codec'
 
+/** Message du rejet d'une demande retirée de la file. */
+export const ANNULE = 'annulé'
+
 interface Job {
   id: number
   url: string
   priority: number
   resolve: (d: TileData) => void
   reject: (e: Error) => void
-  worker?: number
 }
 
 /** File de téléchargement partagée par toutes les couches : la tuile la plus prioritaire (valeur la plus basse) part en premier. */
@@ -18,7 +20,7 @@ export class TileLoader {
   private seq = 0
   constructor(
     count = Math.min(4, Math.max(2, (navigator.hardwareConcurrency || 4) - 2)),
-    private perWorker = 6,
+    private perWorker = 12,
   ) {
     for (let i = 0; i < count; i++) {
       const w = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
@@ -39,12 +41,12 @@ export class TileLoader {
     const j = this.queue.get(id)
     if (j) j.priority = p
   }
+  /** Retire une demande de la file. Un téléchargement déjà parti va à son terme : l'interrompre ne ferait presque rien gagner. */
   cancel(id: number) {
     const q = this.queue.get(id)
-    if (q) {
-      this.queue.delete(id)
-      q.reject(new Error('annulé'))
-    } else if (this.active.has(id)) this.workers[this.active.get(id)!.worker!].postMessage({ id, abort: true })
+    if (!q) return
+    this.queue.delete(id)
+    q.reject(new Error(ANNULE))
   }
   /** Remplit les emplacements libres. Appelé à chaque image et dès qu'une tuile arrive. */
   pump() {
@@ -55,7 +57,6 @@ export class TileLoader {
       for (const j of this.queue.values()) if (!best || j.priority < best.priority) best = j
       if (!best) return
       this.queue.delete(best.id)
-      best.worker = w
       this.active.set(best.id, best)
       this.load[w]++
       this.workers[w].postMessage({ id: best.id, url: best.url })

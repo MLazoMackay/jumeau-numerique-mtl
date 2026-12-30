@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { SunLight } from 'three/addons/lights/SunLight.js'
 import type { ViewState } from '../../state/store'
+import { CityShadow } from './CityShadow'
 import { type LightPreset, mix, type MoodValues, moodForAltitude, MOODS, VALUES, values } from './palette'
 import { sunPosition } from './sun'
 
@@ -49,6 +50,8 @@ export class Lighting {
   realAltitude = 0
 
   constructor(private scene: THREE.Scene, private renderer: THREE.WebGLRenderer) {
+    this.sun.shadow = new CityShadow()
+    this.sun.castShadow = true // dès avant la première image : ce que les couches compilent en s'ouvrant servira
     this.sun.shadow.mapSize.set(4096, 4096)
     this.sun.shadow.bias = -0.0004
     this.sun.shadow.normalBias = 0.6
@@ -95,12 +98,12 @@ export class Lighting {
     this.hemi.color.copy(m.c.ambientSky)
     this.hemi.groundColor.copy(m.c.ambientGround)
     this.hemi.intensity = m.n.ambientI * view.ambient
-    // Au-delà de ~9 km, les ombres d'immeubles sont plus petites qu'un pixel
-    const cast = shadows > 0 && distance < 9000
-    if (this.sun.castShadow !== cast) this.sun.castShadow = cast
+    // Au-delà de ~9 km, les ombres d'immeubles sont plus petites qu'un pixel : la carte n'est plus redessinée.
+    // castShadow ne dépend pas de la distance : le changer recompile tous les matériaux éclairés.
+    this.sun.castShadow = shadows > 0
     this.renderer.shadowMap.enabled = shadows > 0
     this.sun.shadow.camera.far = THREE.MathUtils.clamp(distance * 3.2, 500, 14_000)
-    this.sun.shadow.intensity = view.shadowStrength
+    this.sun.shadow.intensity = view.shadowStrength * (1 - THREE.MathUtils.smoothstep(distance, 7000, 9000))
 
     shared.uGround.value.forEach((c, i) => c.copy(m.ground[i]))
     shared.uRoof.value.forEach((c, i) => c.copy(m.roof[i]))

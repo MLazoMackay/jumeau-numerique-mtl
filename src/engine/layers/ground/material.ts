@@ -1,7 +1,7 @@
 import { withAO } from '../../materials/ao'
 import * as THREE from 'three'
-import type { Engine } from '../../Engine'
 import { shared } from '../../lighting/Lighting'
+import type { Grid, Terrain } from '../../terrain'
 import { GROUND_FRAG } from './shader'
 
 const relief = {
@@ -18,33 +18,45 @@ function flat() {
   return t
 }
 
-/** Pentes à 40 m tirées du relief de la caméra : l'ombrage des collines est continu et ignore la triangulation. */
-export function loadRelief(engine: Engine, box = [-40_000, -20_000, 16_000, 32_000], step = 40) {
-  const [x0, y0, x1, y1] = box
-  const w = (x1 - x0) / step
-  const h = (y1 - y0) / step
-  const at = engine.terrain.at
+/**
+ * Pentes du relief, une valeur par maille de la grille : ouest moins est, nord moins sud, entre les centres des mailles voisines.
+ * Rangée 0 = nord, car z croît vers le sud. Lecture directe de la grille : passer par `Terrain.at` donnerait la même chose en deux à trois fois plus de temps.
+ */
+export function slopes(z: ArrayLike<number>, { w: W, h: H, step, scale }: Grid) {
+  const w = W - 1
+  const h = H - 1
   const px = new Uint16Array(w * h * 2)
   const enc = THREE.DataUtils.toHalfFloat
-  for (let r = 0, i = 0; r < h; r++)
+  // Hauteur au centre d'une maille = moyenne de ses quatre coins ; deux mailles d'écart
+  const k = scale / (8 * step)
+  const sum = (c: number, r: number) => {
+    const i = Math.min(h - 1, Math.max(0, r)) * W + Math.min(w - 1, Math.max(0, c))
+    return z[i] + z[i + 1] + z[i + W] + z[i + W + 1]
+  }
+  for (let r = h - 1, i = 0; r >= 0; r--)
     for (let c = 0; c < w; c++, i += 2) {
-      // ligne 0 = nord, car z croît vers le sud
-      const x = x0 + (c + 0.5) * step
-      const y = y1 - (r + 0.5) * step
-      px[i] = enc((at(x - step, y) - at(x + step, y)) / (2 * step))
-      px[i + 1] = enc((at(x, y + step) - at(x, y - step)) / (2 * step))
+      px[i] = enc((sum(c - 1, r) - sum(c + 1, r)) * k)
+      px[i + 1] = enc((sum(c, r + 1) - sum(c, r - 1)) * k)
     }
-  const t = new THREE.DataTexture(px, w, h, THREE.RGFormat, THREE.HalfFloatType)
+  return px
+}
+
+/** L'ombrage des collines vient du relief de la caméra : il est continu et ignore la triangulation. */
+export function loadRelief({ z, grid }: Terrain) {
+  if (!z) return
+  const w = grid.w - 1
+  const h = grid.h - 1
+  const t = new THREE.DataTexture(slopes(z, grid), w, h, THREE.RGFormat, THREE.HalfFloatType)
   t.magFilter = t.minFilter = THREE.LinearFilter
   t.needsUpdate = true
   relief.uRelief.value = t
-  relief.uReliefBox.value.set(x0, -y1, 1 / (x1 - x0), 1 / (y1 - y0))
+  relief.uReliefBox.value.set(grid.x0, -(grid.y0 + h * grid.step), 1 / (w * grid.step), 1 / (h * grid.step))
 }
 
 /** Matériau du sol : celui de cityMaterial('ground') plus l'ombrage du relief lissé. */
 export function groundMaterial() {
   if (material) return material
-  const m = (material = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true }))
+  const m = (material = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true, depthFunc: THREE.LessDepth }))
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, shared, relief)
     s.vertexShader = s.vertexShader

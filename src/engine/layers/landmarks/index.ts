@@ -3,7 +3,7 @@ import * as THREE from 'three'
 import type { Engine } from '../../Engine'
 import { shared } from '../../lighting/Lighting'
 import { GROUND, type GroundClass, VALUES } from '../../lighting/palette'
-import type { TileData } from '../../tiles/codec'
+import { fetchData, type TileData } from '../../tiles/codec'
 import type { Frame, Layer, Pick } from '../../types'
 import { GLOW, MATERIALS } from './palette'
 
@@ -22,7 +22,7 @@ interface Part { x: number; y: number; z: number; v0: number; nv: number; i0: nu
 class Landmark {
   readonly box: THREE.Box3
   readonly radius: number
-  /** [proche, lointain] : undefined = pas demandé, null = en route ou en échec */
+  /** [proche, lointain] : undefined = pas demandé, null = en route, ou en échec depuis moins de 8 s */
   readonly lods: [THREE.Mesh[] | null | undefined, THREE.Mesh[] | null | undefined] = [undefined, undefined]
   constructor(readonly e: Entry) {
     const [x0, y0, z0, x1, y1, z1] = e.boite
@@ -33,6 +33,11 @@ class Landmark {
 
 /** Distance (m, à détail 1) sous laquelle la version proche remplace la version lointaine. */
 const NEAR = 1300
+/**
+ * Volumes fermés : faces avant seules, comme les bâtiments, donc une caméra qui y entre voit au travers. Les autres, treillis
+ * et coques minces, ont besoin des deux faces.
+ */
+const CLOS = new Set(['place-ville-marie', 'tour-1000-de-la-gauchetiere', 'centre-bell', 'marie-reine-du-monde', 'hotel-de-ville-de-montreal', 'habitat-67'])
 /** Taille apparente (rayon sur distance) sous laquelle le monument n'est ni chargé ni dessiné. */
 const TINY = 0.0011
 
@@ -40,6 +45,7 @@ const TINY = 0.0011
 export default class LandmarksLayer implements Layer {
   readonly id = 'landmarks'
   readonly object = new THREE.Group()
+  version = 0
   private items: Landmark[] = []
   private step = 1 / 32
   private engine!: Engine
@@ -50,11 +56,14 @@ export default class LandmarksLayer implements Layer {
   private recipe: { base?: THREE.Color; ground?: number }[] = []
   private glow = new Float32Array(32)
   private material!: THREE.MeshLambertMaterial
+  private solid!: THREE.MeshLambertMaterial
+  /** un maillage vide par matériau, montré à la seule image de chauffe */
+  private probes: THREE.Mesh[] = []
   private ray = new THREE.Raycaster()
 
   async init(engine: Engine) {
     this.engine = engine
-    const r = await fetch(new URL(`${engine.dataUrl}/landmarks/landmarks.json`, document.baseURI))
+    const r = await fetchData(`${engine.dataUrl}/landmarks/landmarks.json`)
     if (!r.ok) throw new Error(`landmarks.json ${r.status}`)
     const j = (await r.json()) as Index
     this.step = j.pas
@@ -63,7 +72,15 @@ export default class LandmarksLayer implements Layer {
       this.glow[i] = GLOW[n] ?? 0
       return m.startsWith('sol:') ? { ground: GROUND[m.slice(4) as GroundClass] } : { base: new THREE.Color(m) }
     })
-    this.material = landmarkMaterial(this.colors, Array.from({ length: 32 }, (_, i) => this.recipe[i]?.base ?? new THREE.Color(0)), this.glow, j.classes.indexOf('verre'))
+    const day = Array.from({ length: 32 }, (_, i) => this.recipe[i]?.base ?? new THREE.Color(0))
+    const make = (side: THREE.Side) => landmarkMaterial(this.colors, day, this.glow, j.classes.indexOf('verre'), side)
+    this.material = make(THREE.DoubleSide)
+    this.solid = make(THREE.FrontSide)
+    this.probes = [this.material, this.solid].map((m) => new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3)), m))
+    for (const m of this.probes) {
+      m.frustumCulled = m.visible = false
+      this.object.add(m)
+    }
     this.items = j.landmarks.map((e) => new Landmark(e))
   }
 
@@ -73,6 +90,7 @@ export default class LandmarksLayer implements Layer {
 
   update(f: Frame) {
     this.tint()
+    for (const m of this.probes) m.visible = f.engine.warm
     const cam = f.camera.position
     const near = NEAR * f.engine.detail
     for (const l of this.items) {
@@ -86,6 +104,7 @@ export default class LandmarksLayer implements Layer {
         const c = b[i].userData.box as THREE.Box3
         // Hystérésis : un morceau proche le reste un peu plus loin qu'il ne l'est devenu
         const n = !!a?.[i] && c.distanceToPoint(cam) < near * (a[i].visible ? 1.1 : 1)
+        if (b[i].visible !== (seen && !n) || (a?.[i] && a[i].visible !== n)) this.version++
         b[i].visible = seen && !n
         if (a?.[i]) a[i].visible = n
       }
@@ -114,7 +133,10 @@ export default class LandmarksLayer implements Layer {
     l.lods[lod] = null
     this.waiting++
     this.engine.loader.request(`${this.engine.dataUrl}/landmarks/${l.e.id}-${lod}.bin`, priority).promise
-      .then((d) => this.ready.push({ l, lod, d }), (e) => console.warn('Monument', l.e.id, e))
+      .then((d) => void this.ready.push({ l, lod, d }), (e) => {
+        console.warn('Monument', l.e.id, e)
+        setTimeout(() => (l.lods[lod] = undefined), 8000) // redemandé par update()
+      })
       .finally(() => this.waiting--)
   }
 
@@ -128,7 +150,7 @@ export default class LandmarksLayer implements Layer {
       g.setIndex(new THREE.BufferAttribute(p.nv < 65536 ? new Uint16Array(ix) : ix, 1))
       g.computeBoundingSphere()
       g.computeBoundingBox()
-      const m = new THREE.Mesh(g, this.material)
+      const m = new THREE.Mesh(g, CLOS.has(l.e.id) ? this.solid : this.material)
       m.position.set(p.x, p.z, -p.y)
       m.scale.setScalar(this.step)
       m.castShadow = m.receiveShadow = true
@@ -156,12 +178,13 @@ export default class LandmarksLayer implements Layer {
     for (const m of this.object.children) (m as THREE.Mesh).geometry.dispose()
     this.object.clear()
     this.material?.dispose()
+    this.solid?.dispose()
   }
 }
 
-/** Lambert à facettes, deux faces (treillis et coques minces), couleur par classe, éclairage de nuit doux. */
-function landmarkMaterial(colors: THREE.Color[], day: THREE.Color[], glow: Float32Array, glass: number) {
-  const m = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true, side: THREE.DoubleSide, shadowSide: THREE.BackSide })
+/** Lambert à facettes, couleur par classe, éclairage de nuit doux. */
+function landmarkMaterial(colors: THREE.Color[], day: THREE.Color[], glow: Float32Array, glass: number, side: THREE.Side) {
+  const m = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true, side, shadowSide: THREE.BackSide })
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, shared, { uMat: { value: colors }, uDay: { value: day }, uGlow: { value: glow } })
     s.vertexShader = s.vertexShader

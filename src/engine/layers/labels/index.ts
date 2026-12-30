@@ -2,7 +2,8 @@ import * as THREE from 'three'
 import { useApp } from '../../../state/store'
 import type { Engine } from '../../Engine'
 import { shared } from '../../lighting/Lighting'
-import type { TileData } from '../../tiles/codec'
+import { fetchData, type TileData } from '../../tiles/codec'
+import { ANNULE } from '../../tiles/loader'
 import type { Manifest } from '../../tiles/TileLayer'
 import type { Frame, Layer } from '../../types'
 import { type Batch, type Lieu, lieuxBatch, pointBatch, shieldGlyph, STYLE, STYLES, tileBatches } from './data'
@@ -154,7 +155,7 @@ export default class LabelsLayer implements Layer, LabelsApi {
       this.meshes.push(mesh)
       this.object.add(mesh)
     })
-    const json = <T>(f: string) => fetch(`${engine.dataUrl}/labels/${f}`).then((r) => (r.ok ? (r.json() as Promise<T>) : Promise.reject(new Error(`${f} : ${r.status}`))))
+    const json = <T>(f: string) => fetchData(`${engine.dataUrl}/labels/${f}`).then((r) => (r.ok ? (r.json() as Promise<T>) : Promise.reject(new Error(`${f} : ${r.status}`))))
     const [m, lieux, lim] = await Promise.all([json<Manifest>('manifest.json'), json<Lieu[]>('lieux.json'), json<LimitesFile>('limites.json'), this.atlas.load()])
     this.limites = new Limites(lim)
     this.lieux = lieuxBatch(lieux, this.atlas)
@@ -271,25 +272,37 @@ export default class LabelsLayer implements Layer, LabelsApi {
     const s = this.scale(f)
     const p = this.cam
     for (const t of this.tiles) {
-      if (t.state === 1 || t.state === 3) continue
+      if (t.state === 3) continue
       const dx = Math.max(t.box.min.x - p.x, 0, p.x - t.box.max.x)
       const dz = Math.max(t.box.min.z - p.z, 0, p.z - t.box.max.z)
       const dy = Math.max(p.y - t.box.max.y, 0)
       const d = Math.sqrt(dx * dx + dy * dy + dz * dz)
-      if (d > REACH[t.lod] * s || (d > 300 && !f.engine.frustum.intersectsBox(t.box))) continue
+      if (d > REACH[t.lod] * s || (d > 300 && !f.engine.frustum.intersectsBox(t.box))) {
+        if (t.state === 1) f.engine.loader.cancel(t.job)
+        continue
+      }
       t.used = this.frame
       if (t.state === 2) continue
+      if (t.state === 1) {
+        f.engine.loader.reprioritize(t.job, d * 0.8 + 200)
+        continue
+      }
       t.state = 1
       this.loading++
-      const { promise } = f.engine.loader.request(t.url, d * 0.8 + 200)
+      const { id, promise } = f.engine.loader.request(t.url, d * 0.8 + 200)
+      t.job = id
       promise.then(
         (data) => {
           this.loading--
           this.queue.push({ tile: t, data })
         },
-        () => {
+        (e: Error) => {
           this.loading--
-          t.state = 3
+          t.state = e.message === ANNULE ? 0 : 3
+          if (t.state === 3) setTimeout(() => {
+            t.state = 0
+            this.stale = true // sans cela, rien ne serait redemandé avant le prochain mouvement de caméra
+          }, 8000)
         },
       )
     }

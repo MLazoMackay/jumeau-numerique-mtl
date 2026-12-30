@@ -31,7 +31,8 @@ export class CameraRig {
   private pointers = new Map<number, { x: number; y: number }>()
   private drag?: { mode: 'pan' | 'orbit'; grab?: THREE.Vector3 }
   private pinch?: { d: number; a: number; cx: number; cy: number; mode?: 'tilt' | 'zoom' }
-  private keys = new Set<string>()
+  /** touches enfoncées : touche physique vers caractère. Relâcher Maj change `e.key`, jamais `e.code` */
+  private keys = new Map<string, string>()
   private ray = new THREE.Raycaster()
   private plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0)
   private vel = { x: 0, y: 0 }
@@ -47,8 +48,8 @@ export class CameraRig {
     el.addEventListener('wheel', this.wheel, { ...o, passive: false })
     el.addEventListener('dblclick', (e) => this.zoomAt(e.clientX, e.clientY, e.shiftKey ? 2 : 0.5), o)
     el.addEventListener('contextmenu', (e) => e.preventDefault(), o)
-    el.addEventListener('keydown', (e) => { if (/^(Arrow|[+\-=_]$)/.test(e.key)) { this.keys.add(e.key + (e.shiftKey ? '!' : '')); e.preventDefault() } }, o)
-    window.addEventListener('keyup', (e) => { this.keys.delete(e.key); this.keys.delete(e.key + '!') }, o)
+    el.addEventListener('keydown', (e) => { if (!e.ctrlKey && !e.metaKey && !e.altKey && /^(Arrow|[+\-=_]$)/.test(e.key)) { this.keys.set(e.code, e.key + (e.shiftKey ? '!' : '')); e.preventDefault() } }, o)
+    window.addEventListener('keyup', (e) => this.keys.delete(e.code), o)
     window.addEventListener('blur', () => this.keys.clear(), o)
   }
 
@@ -71,6 +72,14 @@ export class CameraRig {
     const d = Math.hypot(to.x - this.now.x, to.y - this.now.y)
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) return this.set(to)
     this.flight = { from: { ...this.now }, to, t: 0, dur: seconds ?? clamp(0.9 + Math.log1p(d / 800) * 0.55, 0.7, 3.5), hop: Math.max(0, d * 0.9 - Math.max(to.distance, this.now.distance)) }
+  }
+
+  /** Zoom sur la cible. Pendant un vol, c'est l'arrivée qui change : écrire dans `goal` serait perdu. */
+  zoomBy(factor: number) {
+    const v = this.flight
+    if (v) return this.flyTo({ ...v.to, distance: v.to.distance * factor }, Math.max(0.5, (1 - v.t) * v.dur))
+    this.goal.distance *= factor
+    this.limit(this.goal)
   }
 
   update(dt: number) {
@@ -255,7 +264,8 @@ export class CameraRig {
     const g = this.goal
     const h = g.heading * D2R
     const v = g.distance * 0.9 * dt
-    const has = (k: string) => this.keys.has(k)
+    const held = [...this.keys.values()]
+    const has = (k: string) => held.includes(k)
     const mv = (r: number, u: number) => {
       g.x += (Math.cos(h) * r + Math.sin(h) * u) * v
       g.y += (-Math.sin(h) * r + Math.cos(h) * u) * v

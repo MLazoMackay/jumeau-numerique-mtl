@@ -223,7 +223,9 @@ describe.skipIf(!existsSync(`${DATA}couronne.bin`))('horaire compilé et GTFS br
   })
 
   it('annonce les prochains départs d\'une station, trajets à venir compris', () => {
+    // même nom d'affichage que pipeline/transit/gtfs.py (station_name)
     const bare = (s: string) => s.replace(/^Station /, '').replace(/\s*(-\s*)?\b(quai|zone)\b.*$/i, '')
+      .replace('Longueuil-Université de Sherbrooke', 'Longueuil\u2013Université-de-Sherbrooke')
     let waiting = 0
     for (const b of fx.boards) {
       const st = t.stations.find((s) => s.name === b.station)!

@@ -9,7 +9,7 @@ import { BoutonIcone } from './ui/controles'
 
 /** Zoom centré sur la cible de la caméra, donc sur le milieu de la zone libre et non du canvas. */
 function zoomer(f: number) {
-  if (engine) engine.rig.goal.distance *= f
+  engine?.rig.zoomBy(f)
 }
 
 /** Aiguille vers le nord vrai, et un point sur le « nord » montréalais. Un clic oriente vers l'un, puis vers l'autre. */

@@ -30,22 +30,26 @@ export function applyHash(e: Engine, hash: string) {
   s.setView(v)
   const m = p.get('transport')
   if (m !== null) s.setTransit({ modes: { metro: m.includes('metro'), bus: m.includes('bus'), rem: m.includes('rem'), train: m.includes('train') } })
-  const speed = p.get('vitesse')
-  if (speed !== null) s.setClock({ speed: Number(speed), playing: Number(speed) > 0 })
-  const t = p.get('t')
-  if (t) s.setTime(montrealTime(t))
+  const speed = Number(p.get('vitesse') ?? NaN)
+  if (Number.isFinite(speed)) s.setClock({ speed, playing: speed > 0 })
+  // Un lien coupé en route ne doit pas empêcher la carte de démarrer
+  const t = montrealTime(p.get('t') ?? '')
+  if (Number.isFinite(t)) s.setTime(t)
 }
 
-/** 'AAAA-MM-JJTHH:MM' à l'heure de Montréal vers ms epoch. */
+/** 'AAAA-MM-JJTHH:MM' à l'heure de Montréal vers ms epoch ; NaN si le texte est illisible ou coupé avant la fin de la date. */
 export function montrealTime(s: string) {
-  const utc = Date.parse(`${s}Z`)
+  const utc = /^\d{4}-\d\d-\d\d/.test(s) ? Date.parse(`${s}Z`) : NaN
+  if (Number.isNaN(utc)) return NaN
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
   const offset = (ms: number) => {
     const o = Object.fromEntries(parts.formatToParts(ms).map((x) => [x.type, x.value]))
     return Date.parse(`${o.year}-${o.month}-${o.day}T${o.hour}:${o.minute}:${o.second}Z`) - ms
   }
-  const guess = utc - offset(utc)
-  return utc - offset(guess)
+  const a = utc - offset(utc)
+  const b = utc - offset(a)
+  // L'heure sautée au printemps n'existe pas : reportée après le changement
+  return offset(a) === offset(b) ? b : Math.max(a, b)
 }
 
 export function currentHash(e: Engine) {

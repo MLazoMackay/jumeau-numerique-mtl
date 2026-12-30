@@ -13,7 +13,7 @@ from shapely import STRtree
 from ..common.geo import geoms_lonlat_to_local
 from ..common.tiles import WORK
 from .compile import Pack, Paths
-from .geom import BRIDGE, GROUND, TUNNEL, cumlen, drape, normals, resample, smooth
+from .geom import BRIDGE, GROUND, TUNNEL, cumlen, drape, normals, resample, runs, smooth
 from .gtfs import read_feed, read_shapes
 
 STEP = 4.0
@@ -174,12 +174,23 @@ def distance_to(good, n):
     return np.minimum(np.abs(i - good[np.clip(k - 1, 0, len(good) - 1)]), np.abs(good[np.clip(k, 0, len(good) - 1)] - i))
 
 
+def open_air(p, level, dtm, most=80):
+    """Un « tunnel » de moins de `most` mètres où le MNT ne passe pas au-dessus des portails est une chaussée à l'air libre sous un
+    échangeur : elle reste au sol. Sinon l'altitude, coupée de la suite du trajet, s'accroche au viaduc du dessus."""
+    g, level = dtm.sample(p[:, 0], p[:, 1]), level.copy()
+    for a, b in runs(level == TUNNEL):
+        if a and b < len(p) and (b - a) * STEP < most and (g[a:b] < max(g[a - 1], g[b]) + 1).all():
+            level[a:b] = GROUND
+    return level
+
+
 _job = {}
 
 
 def finish(k):
     """Un tracé complet, dans un processus de travail (hérite de _job par fork)."""
     p, l, v = place(_job["shapes"][k], _job["streets"])
+    l = open_air(p, l, _job["dtm"])
     s = cumlen(p)
     free = np.r_[0, np.cumsum(np.diff(s) * 2 / (v[1:] + v[:-1]))]
     return p, drape(p, STEP, l, _job["dtm"], _job["deck"], 14, clearance=6.5), l, s, free

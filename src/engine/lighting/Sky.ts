@@ -9,7 +9,6 @@ export class Sky extends THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial> 
       new THREE.ShaderMaterial({
         side: THREE.BackSide,
         depthWrite: false,
-        depthTest: false,
         fog: false,
         uniforms: { uSky: shared.uSky, uHorizon: shared.uHorizon, uSunColor: shared.uSunColor, uSunDir: shared.uSunDir, uLamps: shared.uLamps },
         vertexShader: /* glsl */ `
@@ -43,7 +42,7 @@ export class Sky extends THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial> 
       }),
     )
     this.frustumCulled = false
-    this.renderOrder = -1000
+    this.renderOrder = 10 // après tous les opaques : seul le fond encore vide est calculé
     this.name = 'ciel'
   }
 }

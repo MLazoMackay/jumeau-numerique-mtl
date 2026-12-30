@@ -66,6 +66,9 @@ describe('sélection d’un arbre', () => {
     expect(hit.selection.title).toBe('Orme d’Amérique')
     expect(hit.distance).toBeGreaterThan(95)
     expect(hit.distance).toBeLessThan(100)
+    // Densité réduite : le plus proche, de rang 1, n'est plus à l'écran, et on touche celui qui est derrière
+    expect(pickTree(p, tiles, ['Érable rouge', 'Orme d’Amérique'], 1, 0.5)!.selection.title).toBe('Érable rouge')
+    expect(pickTree(p, tiles, [], 1, 0)).toBeNull()
     ray.direction.set(0, 1, 0)
     expect(pickTree(p, tiles, [])).toBeNull()
   })

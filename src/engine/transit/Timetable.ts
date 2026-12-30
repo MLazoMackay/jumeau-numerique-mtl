@@ -1,5 +1,5 @@
 import type { TransitMode } from '../../state/store'
-import { fetchTile, type TileData } from '../tiles/codec'
+import { fetchData, fetchTile, type TileData } from '../tiles/codec'
 import { MODES, type Departure, type Line, type Path, type Station, type TimetableApi, type TripDetails, type Validity, type VehicleFrame } from './types'
 
 /**
@@ -296,6 +296,10 @@ export class Timetable implements TimetableApi {
       this.packs[i] = new Pack(await this.fetchPack(this.index.packs[i].file))
       this.to = 0 // recalcule les départs du jour
       this.onload?.(id)
+    } catch (e) {
+      // at() redemande le paquet à chaque image : nouvel essai après un délai
+      setTimeout(() => (this.asked[i] = false), 8000)
+      throw e
     } finally {
       this.loading--
     }
@@ -644,7 +648,7 @@ function grow(f: VehicleFrame): VehicleFrame {
 /** dataUrl : racine des données publiées, par exemple `${import.meta.env.BASE_URL}data`. */
 export async function loadTimetable(dataUrl: string): Promise<Timetable> {
   const base = `${dataUrl.replace(/\/$/, '')}/transit/`
-  const r = await fetch(`${base}index.json`)
+  const r = await fetchData(`${base}index.json`)
   if (!r.ok) throw new Error(`${r.status} ${base}index.json`)
   const t = new Timetable((await r.json()) as TimetableIndex, (file) => fetchTile<PackMeta>(base + file))
   await t.load('rail')

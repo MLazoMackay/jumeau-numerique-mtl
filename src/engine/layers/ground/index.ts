@@ -10,6 +10,7 @@ export default class GroundLayer extends TileLayer {
       id: 'ground',
       refine: 1.7,
       cacheBytes: 45e6,
+      prefetch: true,
       build: (d, ctx) => {
         const g = new THREE.BufferGeometry()
         g.setAttribute('position', new THREE.BufferAttribute(d.arrays.position, 3))
@@ -26,14 +27,16 @@ export default class GroundLayer extends TileLayer {
         const m = new THREE.Mesh(g, groundMaterial())
         m.scale.set(q, 1 / 64, q)
         m.receiveShadow = true
+        m.renderOrder = 1 // après le bâti et les arbres : le nuanceur le plus lourd ne tourne que là où le sol se voit
         return m
       },
     })
   }
 
   override async init(engine: Engine) {
-    loadRelief(engine)
     await super.init(engine)
+    await engine.relief
+    loadRelief(engine.terrain)
   }
 }
 

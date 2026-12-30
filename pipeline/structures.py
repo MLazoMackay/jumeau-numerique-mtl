@@ -3,12 +3,13 @@
   python -m pipeline.structures [--bbox lx0,ly0,lx1,ly1] [--workers 2] [--etapes nappes,maillage,tuiles]
 
 Étapes (chacune reprend là où elle s'était arrêtée ; --refaire efface le cache de la zone) :
-  nappes    polygones de tablier (Ville, puis Overture ailleurs) réunis en nappes continues : $MTL_WORK/structures/nappes.pkl
+  nappes    polygones de tablier (Ville, puis Overture ailleurs, puis ceux que seul le MNS montre) réunis en nappes continues :
+            $MTL_WORK/structures/nappes.pkl
   maillage  altitude de chaque nappe (MNS LiDAR lissé, raccordé au sol aux culées) puis maillage : structures/mailles/<n>.npz
   tuiles    public/data/structures/{0,1,2}/*.bin et manifest.json
 
 Préalables : pipeline.rails, pipeline.ground (blocs : relief du sol dessiné), $MTL_WORK/ville/voirie.parquet, ov/*.parquet.
-Les ponts livrés en modèles ($MTL_WORK/maquette/ponts.json) sont sautés.
+Les ponts livrés en modèles ($MTL_WORK/maquette/ponts.json) sont sautés ; pipeline.landmarks passe donc avant.
 """
 import argparse
 import json
@@ -27,14 +28,13 @@ from scipy.sparse.linalg import splu
 from shapely import STRtree
 
 from .common.dtm import DTM, RES
-from .common.geo import EXTENT, crs_to_local, geoms_lonlat_to_local
-from .common.tiles import CLASSES, DATA, SIZES, WORK, write_manifest, write_tile
-from .rails import DSM, ranges
+from .common.geo import EXTENT, agglomeration, crs_to_local, geoms_lonlat_to_local
+from .common.tiles import CLASSES, DATA, SIZES, WORK, unpack, write_manifest, write_tile
+from .rails import DSM, ranges, surface
 
 C = CLASSES["ground"]
 OUT = WORK / "structures"
 SHEETS, MESHES = OUT / "nappes.pkl", OUT / "mailles"
-AGGLO = WORK.parent / "trees" / "ov" / "agglo.geojson"
 
 # Classe de sol et largeur (m) par défaut des segments Overture
 ROAD = {"motorway": ("motorway", 13), "trunk": ("motorway", 12), "primary": ("arterial", 12), "secondary": ("arterial", 11),
@@ -63,12 +63,6 @@ def parts(g):
 def clean(g, r):
     """Ouverture morphologique : retire lamelles et filaments plus minces que 2r."""
     return shapely.buffer(shapely.buffer(g, -r, join_style="mitre"), r, join_style="mitre")
-
-
-def agglo():
-    g = json.loads(AGGLO.read_text("utf8"))
-    fs = g["features"] if g["type"] == "FeatureCollection" else [g]
-    return shapely.union_all(geoms_lonlat_to_local(np.array([shapely.from_geojson(json.dumps(f.get("geometry", f))) for f in fs])))
 
 
 def excluded():
@@ -263,6 +257,157 @@ def features():
     return out
 
 
+def models():
+    """Chaussées et trottoirs des ponts livrés en modèles, tels que dessinés par la couche landmarks, vus de dessus."""
+    f = DATA / "landmarks" / "landmarks.json"
+    if not f.exists():
+        return shapely.Polygon()
+    j, out = json.loads(f.read_text("utf8")), []
+    want = [j["classes"].index(c) for c in ("chaussee", "marquage", "sentier")]
+    for e in j["landmarks"]:
+        b = f.parent / f"{e['id']}-0.bin"
+        if e["genre"] == "pont" and b.exists():
+            m, a = unpack(b.read_bytes())
+            p = a["position"] * j["pas"]
+            for q in m["parts"]:
+                v = np.column_stack([p[q["v0"]:q["v0"] + q["nv"], 0] + q["x"], q["y"] - p[q["v0"]:q["v0"] + q["nv"], 2]])
+                t = a["index"][q["i0"]:q["i0"] + q["ni"]].reshape(-1, 3)
+                g = shapely.polygons(v[t[np.isin(a["aClass"][q["v0"]:q["v0"] + q["nv"]][t[:, 0]], want)]])
+                out.append(shapely.union_all(shapely.buffer(g[shapely.area(g) > .01], .05)))
+    return shapely.union_all(out) if out else shapely.Polygon()
+
+
+def suites(F, dsm, step=3.0, jump=.6):
+    """Tabliers que les sources ne signalent pas : le pont s'arrête en l'air, mais la chaussée continue à la même hauteur dans le MNS
+    (viaduc réparti entre deux ponts, longue culée au bout d'un modèle). Sans eux, la rue plonge au sol puis remonte.
+
+    Le long des axes principaux d'Overture, on garde les portions hautes (plus de 1,2 m au-dessus du MNT) qui touchent un tablier
+    connu et dont les deux bouts se poursuivent sans saut ; une rue qui passe dessous saute en sortant, elle est donc écartée.
+    La largeur est celle que montre le MNS. Renvoie des entrées comme features() et les axes [(ligne, classe, niveau, faux)]."""
+    from scipy.ndimage import grey_opening, median_filter
+    known = np.array([f["g"] for f in F if f["kind"] == "route"], dtype=object)
+    given = models()
+    zone = shapely.buffer(agglomeration(), 400)
+    shapely.prepare(zone)
+    t = pq.read_table(WORK / "ov" / "segment.parquet", columns=["class", "subclass", "road_flags", "level_rules", "geometry"],
+                      filters=pc.field("class").isin(["motorway", "trunk", "primary", "secondary", "tertiary"])).to_pandas()
+    g = geoms_lonlat_to_local(shapely.from_wkb(t.geometry.values))
+    every = np.concatenate([known, shapely.get_parts(given)])
+    k = np.unique(STRtree(every).query(g, predicate="dwithin", distance=200)[0])
+    k = k[shapely.intersects(zone, g[k])]
+    g, t = g[k], t.iloc[k].reset_index(drop=True)
+    # Échantillons le long de chaque axe
+    P, T, own, at, under = [], [], [], [], []
+    for i, (line, fl, lv) in enumerate(zip(g, t.road_flags, t.level_rules)):
+        L = line.length
+        if L < 2 * step:
+            continue
+        s = np.linspace(0, L, int(np.ceil(L / step)) + 1)
+        p = shapely.get_coordinates(shapely.line_interpolate_point(line, s))
+        d = np.gradient(p, axis=0)
+        u = np.zeros(len(s), bool)
+        for v, a, b in ranges(fl, "values", L):
+            u |= (s >= a) & (s <= b) & bool({"is_tunnel", "is_under_construction", "is_abandoned"} & set(v))
+        for v, a, b in ranges(lv, "value", L):
+            u |= (s >= a) & (s <= b) & (v < 0)
+        P.append(p), T.append(d / np.maximum(np.hypot(*d.T), 1e-6)[:, None]), own.append(np.full(len(s), i)), at.append(s), under.append(u)
+    P, T, own, at, under = map(np.concatenate, (P, T, own, at, under))
+    z = surface(dsm, P)
+    first = np.flatnonzero(np.r_[True, own[1:] != own[:-1]])
+    for a, b in zip(first, np.r_[first[1:], len(own)]):  # portiques et camions : bosses de moins de 15 m
+        v = z[a:b]
+        if np.isfinite(v).all():
+            z[a:b] = np.minimum(v, grey_opening(v, 5, mode="nearest"))
+    low = DTM().sample(P[:, 0], P[:, 1])
+    deck = np.zeros(len(P), bool)
+    deck[STRtree(every).query(shapely.points(P), predicate="dwithin", distance=.3)[0]] = True
+    N = np.column_stack([T[:, 1], -T[:, 0]])
+    # Largeur : jusqu'où le MNS reste à cette hauteur, de chaque côté
+    link = (t.subclass == "link").values[own]
+    most = np.where(link, 4.5, np.array([ROAD[c][1] / 2 + .5 for c in t["class"]])[own])
+    high = np.flatnonzero(~deck & ~under & (z - low > 1.2))
+    off = np.arange(1, 8, .5)
+    side = np.zeros((2, len(P)))
+    for q, sg in enumerate((-1, 1)):
+        v = dsm.sample(*(P[high][:, None] + sg * off[None, :, None] * N[high][:, None]).reshape(-1, 2).T).reshape(-1, len(off))
+        fall = ~(v > z[high][:, None] - .8)
+        fall = fall[:, :-1] & fall[:, 1:]
+        side[q, high] = np.minimum(np.where(fall.any(1), off[fall.argmax(1)] - .5, 99), most[high])
+    ok = np.zeros(len(P), bool)
+    ok[high] = side[:, high].min(0) >= 1.4
+    near = lambda i, j: abs(z[i] - z[j]) < jump
+    # Suites d'échantillons hauts, sans saut
+    runs = []
+    i = 0
+    while i < len(P):
+        j = i
+        while ok[j] and j + 1 < len(P) and ok[j + 1] and own[j + 1] == own[i] and near(j, j + 1):
+            j += 1
+        if ok[i]:
+            # Une bosse du MNT de moins de 15 m ne coupe pas un tablier dont la surface, elle, est continue
+            h = runs[-1][1] if runs else -9
+            if i - h <= 5 and own[h] == own[i] and not (deck | under)[h + 1:i].any() and all(near(m, m + 1) for m in range(h, i)):
+                side[:, h + 1:i] = np.minimum(side[:, h], side[:, i])[:, None]
+                runs[-1] = runs[-1][0], j
+            else:
+                runs.append((i, j))
+        i = j + 1
+    # Ce qui prolonge chaque bout : un tablier (2), le sol (1), une autre suite, ou un saut (0)
+    tips = [q for r in runs for q in r]
+    tree = STRtree(shapely.points(P))
+    state, pair = np.zeros(len(tips), int), []
+    rank = {m: r for r, (a, b) in enumerate(runs) for m in range(a, b + 1)}
+    for e, m in enumerate(tips):
+        a, b = runs[e // 2]
+        out = m - 1 if e % 2 == 0 else m + 1
+        if 0 <= out < len(P) and own[out] == own[m]:
+            c = [out]
+        else:  # bout de segment : la suite est sur un axe voisin, dans le prolongement
+            c = [q for q in tree.query(shapely.points(P[m]), predicate="dwithin", distance=1.5 * step) if own[q] != own[m] and abs(T[q] @ T[m]) > .9
+                 and (P[q] - P[m]) @ T[m] * (-1 if e % 2 == 0 else 1) > -.5]
+        for q in c:
+            if near(m, q):
+                if deck[q]:
+                    state[e] = 2
+                elif q in rank:
+                    if rank[q] != e // 2:
+                        pair.append((e // 2, rank[q])), pair.append((rank[q], e // 2))
+                        state[e] = max(state[e], 1)
+                elif not under[q]:
+                    state[e] = max(state[e], 1)
+    state = state.reshape(-1, 2)
+    good = (state > 0).all(1)
+    held = good & (state == 2).any(1)
+    grow = True
+    while grow:  # de proche en proche, les suites qui prolongent une suite retenue
+        grow = False
+        for a, b in pair:
+            if good[a] and held[b] and not held[a]:
+                held[a] = grow = True
+    out, axes, band, cls = [], [], [], []
+    for r in np.flatnonzero(held):
+        a, b = runs[r]
+        line = g[own[a]]
+        wl, wr = (median_filter(side[q, a:b + 1], 5, mode="nearest") for q in (0, 1))
+        c = np.concatenate([[P[a] - 1.2 * step * T[a]], P[a:b + 1], [P[b] + 1.2 * step * T[b]]])  # jusque dans le tablier voisin
+        nn = N[np.r_[a, a:b + 1, b]]
+        wl, wr = np.r_[wl[0], wl, wl[-1]][:, None], np.r_[wr[0], wr, wr[-1]][:, None]
+        band.append(shapely.make_valid(shapely.Polygon(np.concatenate([c - nn * wl, (c + nn * wr)[::-1]]))))
+        cls.append(C[ROAD[t["class"][own[a]]][0]])
+        if at[b] - at[a] > 2:
+            axes.append((shapely.ops.substring(line, at[a], at[b]), t["class"][own[a]], 1, False))
+    if band:
+        band, cls = np.array(band, dtype=object), np.array(cls)
+        done = union([*shapely.buffer(known[np.unique(STRtree(known).query(band, predicate="intersects")[1])], .02), given])
+        for c in np.unique(cls):  # l'autoroute d'abord
+            q = shapely.buffer(shapely.buffer(union(band[cls == c]), 1.2, join_style="mitre"), -1.2, join_style="mitre")
+            q = [p for p in parts(clean(shapely.difference(q, done), .8)) if p.area > 60 and 2 * p.area / p.length > 4]
+            out += [dict(g=p, cls=int(c), lvl=1.0, kind="route", src="axe", curb=False, grp=-1) for p in q]
+            done = union([done, *q])
+    print(f"{len(out)} tabliers sans drapeau, {sum(o['g'].area for o in out):.0f} m2, {sum(x[0].length for x in axes):.0f} m d'axes", flush=True)
+    return out, axes
+
+
 def group(n, links, cost, conflicts):
     """Composantes connexes, liens les moins chers d'abord, sans jamais réunir une paire en conflit."""
     root, foes, members = np.arange(n), [set() for _ in range(n)], [[i] for i in range(n)]
@@ -410,12 +555,14 @@ def deck_ends(U, roads, tree, width, dsm, reach=30):
             if any(np.hypot(*(x - e[:2])) < 1 for e in ends):
                 continue
             ends.append((*x, *u, width[j]))
-            z.append([x + u * v for v in (3, 4, -2, -3)])
+            z.append([x + u * v for v in (3, 4, -2, -3, 7, 9)])
             ahead.append([at(m + sg * v) if 0 <= m + sg * v <= L else x + u * v for v in range(0, reach + 1, 3)])
     if not ends:
         return ends, ahead
-    d = dsm.sample(*np.array(z).reshape(-1, 2).T).reshape(-1, 4)
-    ok = np.abs(d[:, :2].mean(1) - d[:, 2:].mean(1)) < 1.5
+    d = dsm.sample(*np.array(z).reshape(-1, 2).T).reshape(-1, 6)
+    ok = np.abs(d[:, :2].mean(1) - d[:, 2:4].mean(1)) < 1.5
+    # Une rue qui croise le tablier de biais longe son bord, où le MNS déborde : quelques mètres plus loin, elle est bien plus bas
+    ok &= ~(d[:, 4:].mean(1) < d[:, 2:4].mean(1) - 3)
     return [e for e, k in zip(ends, ok) if k], [a for a, k in zip(ahead, ok) if k]
 
 
@@ -423,8 +570,19 @@ def approaches(U, ends, ahead, g, tree, others, dsm, ground):
     """Derrière une culée, le MNT plonge sous le tablier avant la fin du remblai : prolonge le tablier sur la chaussée au sol
     tant que le LiDAR la voit plus haut que le relief dessiné. Renvoie {indice de l'actif: polygone} et les rampes
     [(tracé, longueur, emprise)] le long desquelles le prolongement redescend au niveau du sol."""
+    from scipy.ndimage import grey_opening
     out, ramps = {}, []
     for (x, y, dx, dy, w), path in zip(ends, ahead):
+        if others is not None and shapely.contains_xy(others, *path[1]):
+            continue  # un autre tablier prend la suite : pas de remblai, et ce qui passe dessous ne monte pas
+        # Sur un remblai, la surface rejoint le sol sans saut. Une rue qui passe sous un tablier voisin la voit tomber à son bord
+        path = np.array(path)
+        v = surface(dsm, path)
+        v = grey_opening(np.where(np.isfinite(v), v, np.nanmin(v)), 5, mode="nearest") if np.isfinite(v).any() else v
+        meet = np.flatnonzero(v - ground(*path.T) < .6)
+        if not len(meet) or (v[:meet[0]] - v[1:meet[0] + 1]).max(initial=0) > 1.2:
+            continue
+        path = path[:11]
         line = shapely.LineString(path)
         lane = shapely.buffer(line, max(w, 6) + 3, cap_style="flat", join_style="mitre")
         for i in tree.query(shapely.intersection(lane, shapely.buffer(shapely.Point(x, y), w + 4)), predicate="intersects"):
@@ -582,11 +740,12 @@ class Ramped:
 
 
 class RailField:
-    """Altitude du tablier du REM : dessus du rail de rail_lines, moins la hauteur de la voie."""
+    """Altitude d'un tablier ferroviaire (REM par défaut) : dessus du rail de pipeline.rails, moins la hauteur de la voie."""
 
-    def __init__(self, drop=.35):
-        t = pq.read_table(WORK / "rail_lines.parquet", columns=["mode", "level", "geometry"], filters=[("mode", "=", "rem")]).to_pandas()
-        g = shapely.from_wkb(t.geometry.values)
+    def __init__(self, drop=.35, rem=True):
+        want = [("mode", "=", "rem")] if rem else [("mode", "!=", "rem"), ("level", "=", 1)]
+        t = [pq.read_table(f, columns=["mode", "level", "geometry"], filters=want).to_pandas() for f in (WORK / "rail_lines.parquet", WORK / "rail_other.parquet") if f.exists()]
+        g = shapely.from_wkb(np.concatenate([x.geometry.values for x in t]))
         xyz, i = shapely.get_coordinates(g, include_z=True, return_index=True)
         s = i[1:] == i[:-1]
         self.a, self.b, self.drop = xyz[:-1][s], xyz[1:][s], drop
@@ -604,6 +763,16 @@ class RailField:
         e = np.hypot(*(p[i] - self.a[j, :2] - u[:, None] * d[:, :2]).T)
         w = 1 / (1 + e) ** 3
         return (np.bincount(i, w * z, len(p)) / np.bincount(i, w, len(p)) - self.drop).reshape(np.shape(x))
+
+
+class Below:
+    """Pont ferroviaire à poutres en treillis : le MNS en montre le haut. Le tablier ne dépasse jamais ses rails, dont le profil est sûr."""
+
+    def __init__(self, field, rail):
+        self.field, self.rail = field, rail
+
+    def __call__(self, x, y):
+        return np.minimum(self.field(x, y), self.rail(x, y))
 
 
 # ------------------------------------------------------------------------------------------------------------ maillage
@@ -982,16 +1151,17 @@ def obstacles():
 
 def stage_sheets():
     t0 = time.time()
-    F = features()
+    F, dsm = features(), DSM(keep=60)
+    more, axes_more = suites(F, dsm)
+    F += more
     print(f"{len(F)} polygones de tablier, {sum(f['g'].area for f in F) / 1e6:.2f} km2, {time.time() - t0:.0f} s", flush=True)
-    dsm = DSM(keep=60)
     b = np.floor(shapely.bounds(np.array([f["g"] for f in F], dtype=object)) / 1000).astype(int)
     dsm.prefetch([(x, y) for x0, y0, x1, y1 in b for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)
                   if EXTENT[0] <= x * 1000 < EXTENT[2] and EXTENT[1] <= y * 1000 < EXTENT[3]])
     groups = sheets(F, dsm)
-    zone = shapely.buffer(agglo(), 400)
+    zone = shapely.buffer(agglomeration(), 400)
     shapely.prepare(zone)
-    segs = bridge_segments()
+    segs = bridge_segments() + axes_more
     axes = np.array([s[0] for s in segs], dtype=object)
     acls = np.array([C["rail"] if s[3] else C[ROAD[s[1]][0]] for s in segs])
     main = np.array([not s[3] and s[1] in ("motorway", "trunk", "primary", "secondary", "tertiary") for s in segs])
@@ -1005,6 +1175,13 @@ def stage_sheets():
     sg, scode, _, scurb = city_surfaces(segs, "56", decks)
     k = scurb | np.isin(scode, [C[c] for c in ("motorway", "arterial", "street", "sidewalk", "cycleway")])
     sg, scode, scurb = sg[k], scode[k], scurb[k]
+    f = WORK / "ground" / "ajouts.pkl"
+    if f.exists():  # rues tirées des axes là où la Ville n'a rien (pipeline.ground.prepare.missing)
+        with open(f, "rb") as h:
+            new = pickle.load(h)
+        rg = shapely.from_wkb(new["wkb"])
+        k = np.unique(STRtree(rg).query(decks, predicate="dwithin", distance=.4)[1])
+        sg, scode, scurb = np.concatenate([sg, rg[k]]), np.r_[scode, new["code"][k]], np.r_[scurb, np.zeros(len(k), bool)]
     stree, ground = STRtree(sg), Ground()
     every = pq.read_table(WORK / "ov" / "segment.parquet", columns=["class", "geometry"], filters=pc.field("class").isin([*ROAD, "standard_gauge"]))
     eg = np.concatenate([geoms_lonlat_to_local(shapely.from_wkb(every["geometry"].to_numpy())), rem])
@@ -1047,10 +1224,11 @@ def stage_sheets():
             ok = shapely.length(c) > .5 * shapely.length(axes[j])
             ax, mn = list(c[ok]), list(main[j[ok]])
         lines = [(q, m) for a, m in zip(ax, mn) for q in shapely.get_parts(shapely.line_merge(a) if shapely.get_type_id(a) == 5 else a) if shapely.get_type_id(q) == 1 and q.length > 8]
-        ends, ahead = deck_ends(U, eg, etree, ew, dsm)
+        ends, ahead = deck_ends(U, eg, etree, ew, dsm, reach=90)
         ramps = []
         if near and kind != "rem" and ends:
-            o = [decks[j] for j in dtree.query(U, predicate="intersects") if j != n]
+            # à moins de 1,5 m : deux tabliers côte à côte ne se touchent pas toujours
+            o = [decks[j] for j in dtree.query(U, predicate="dwithin", distance=1.5) if j != n]
             more, ramps = approaches(U, ends, ahead, sg, stree, shapely.buffer(shapely.union_all(o), 2.5) if o else None, dsm, ground)
             more = [(q, i) for i, h in more.items() for q in parts(h) if q.area > 3 and shapely.dwithin(q, U, 1.0)]
             if more:
@@ -1091,11 +1269,15 @@ def mesh_job(i):
     t0 = time.time()
     if not _W:
         with open(SHEETS, "rb") as h:
-            _W.update(sheets=pickle.load(h), dsm=DSM(keep=16), ground=Ground(), rem=RailField())
+            _W.update(sheets=pickle.load(h), dsm=DSM(keep=16), ground=Ground(), rem=RailField(), rail=RailField(-.1, rem=False))
     sh, dsm, ground = _W["sheets"][i], _W["dsm"], _W["ground"]
     if sh["hidden"] is not None:
         shapely.prepare(sh["hidden"])
     z = _W["rem"] if sh["kind"] == "rem" else Field(sh["outline"], dsm, ground, sh["hidden"], thin=2 * sh["outline"].area / sh["outline"].length < 6, ends=sh["cuts"])
+    if sh["kind"] == "rail" and sh["axes"]:
+        p = shapely.get_coordinates(shapely.segmentize(np.array(sh["axes"], dtype=object), 5.0))
+        if (z(*p.T) - _W["rail"](*p.T)).max() > 1:
+            z = Below(z, _W["rail"])
     if sh["ramps"]:
         z = Ramped(z, sh["ramps"], ground)
     d = {}
@@ -1145,7 +1327,7 @@ def write_tiles(boxes, workers):
         sh = pickle.load(f)
     todo = [i for i, s in enumerate(sh) if (MESHES / f"{i}.npz").exists()]
     bnd = {i: sh[i]["outline"].bounds for i in todo}
-    zone = shapely.buffer(agglo(), 400)
+    zone = shapely.buffer(agglomeration(), 400)
     shapely.prepare(zone)
     del sh
     ground, total = Ground(), {}

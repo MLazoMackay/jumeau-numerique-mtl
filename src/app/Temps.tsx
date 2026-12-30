@@ -116,7 +116,7 @@ function Defileur() {
   return (
     <div className="@container relative h-10 min-w-0 grow @max-[640px]/scene:order-last @max-[640px]/scene:mx-3 @max-[640px]/scene:basis-full">
       <Ruban jour={jour} />
-      <Slider.Root value={Math.floor(l.min)} min={0} max={1439} step={1} largeStep={15} onValueChange={(v) => useApp.getState().setTime(versMs(depuisCle(jour), v as number))}>
+      <Slider.Root value={Math.floor(l.min)} min={0} max={1439} step={1} largeStep={15} onValueChange={(v) => useApp.getState().setTime(versMs(depuisCle(jour), v as number, (v as number) > l.min))}>
         <Slider.Control className="flex h-7.5 w-full cursor-pointer touch-none items-center select-none">
           <Slider.Track className="h-2 w-full">
             <Slider.Thumb aria-label="Heure de la journée" getAriaValueText={(_, v) => heure(v)} className="size-5.5 rounded-full border-3 border-surface bg-sun shadow-[0_0_0_1px_var(--edge)] before:absolute before:-inset-3 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ink" />

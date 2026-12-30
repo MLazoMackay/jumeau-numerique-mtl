@@ -7,7 +7,8 @@ import { restaurer } from '../src/app/lib/prefs'
 import { chercher, normaliser } from '../src/app/lib/recherche'
 import { carre, ciel, depuisCadran, direction, journee, minuteProche, NORD_MTL, ombre, versCadran } from '../src/app/lib/soleil'
 import { cleDe, dateBreve, dateCourte, dateLongue, grilleDuMois, heure, local, plusJours, versMs } from '../src/app/lib/temps'
-import { montrealTime } from '../src/engine/hash'
+import type { Engine } from '../src/engine/Engine'
+import { applyHash, montrealTime } from '../src/engine/hash'
 import { PRESET_SUN } from '../src/engine/lighting/Lighting'
 import { useApp } from '../src/state/store'
 
@@ -40,6 +41,32 @@ describe('heures et dates de Montréal', () => {
         const l = local(versMs(j, min))
         expect([l.y, l.m, l.d, l.min]).toEqual([j.y, j.m, j.d, min])
       }
+  })
+  it('reporte l\'heure sautée du 14 mars 2027 dans le sens du geste', () => {
+    const j = { y: 2027, m: 3, d: 14 }
+    const lu = (min: number, apres?: boolean) => local(versMs(j, min, apres)).min
+    expect([119, 120, 150, 179, 180].map((m) => lu(m))).toEqual([119, 180, 210, 239, 180])
+    expect([119, 120, 150, 179, 180].map((m) => lu(m, false))).toEqual([119, 60, 90, 119, 180])
+    // Au clavier, dans les deux sens et par les deux pas du curseur : on franchit le trou sans tourner en rond
+    for (const pas of [1, 15]) {
+      const vers = (de: number, a: number) => {
+        let m = de
+        for (let n = 0; m !== a && n < 2000; n++) {
+          const v = m + (a > de ? pas : -pas)
+          const suite = lu(v, v > m)
+          expect(Math.sign(suite - m)).toBe(Math.sign(a - de))
+          m = suite
+        }
+        return m
+      }
+      expect(vers(60, 300)).toBe(300)
+      expect(vers(300, 60)).toBe(60)
+    }
+    expect(montrealTime('2027-03-14T02:30')).toBe(versMs(j, 150))
+    expect(new Date(montrealTime('2027-03-14T02:30')).toISOString()).toBe('2027-03-14T07:30:00.000Z')
+  })
+  it('garde la première des deux heures répétées du 7 novembre 2027', () => {
+    expect(new Date(versMs({ y: 2027, m: 11, d: 7 }, 90)).toISOString()).toBe('2027-11-07T05:30:00.000Z')
   })
   it('change de jour à minuit, heure locale', () => {
     expect(cleDe(Date.UTC(2026, 11, 30, 4, 59))).toBe('2026-12-29')
@@ -150,6 +177,22 @@ describe('lien partageable', () => {
       transit: { ...base.transit, modes: { metro: false, bus: false, rem: false, train: false } },
     }
     expect(parametres(s, PRESET_SUN)).toBe('&lumiere=jour&soleil=120,48&t=2027-01-04T08:05&vitesse=60&transport=')
+  })
+  it('démarre quel que soit l\'endroit où le lien a été coupé', () => {
+    const lien = '#45.50190,-73.56740,1500,0,45&lumiere=soir&soleil=205,9&t=2027-01-04T08:05&vitesse=60&transport=metro,bus'
+    const e = { rig: { set: () => undefined } } as unknown as Engine
+    const avant = Date.UTC(2026, 11, 29, 17)
+    for (let i = 0; i <= lien.length; i++) {
+      useApp.setState({ clock: { live: true, playing: true, speed: 1, now: avant } })
+      applyHash(e, lien.slice(0, i))
+      const { clock } = useApp.getState()
+      // Date complète : le bon jour. Date coupée : l'heure n'est pas touchée
+      if (clock.now !== avant) expect(cleDe(clock.now), lien.slice(0, i)).toBe('2027-01-04')
+      expect(clock.live, lien.slice(0, i)).toBe(clock.now === avant)
+      expect(Number.isFinite(clock.speed), lien.slice(0, i)).toBe(true)
+    }
+    expect(useApp.getState().clock).toEqual({ live: false, playing: true, speed: 60, now: versMs({ y: 2027, m: 1, d: 4 }, 485) })
+    useApp.setState(base)
   })
 })
 
