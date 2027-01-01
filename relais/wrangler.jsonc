@@ -1,0 +1,12 @@
+{
+  // Lu par Cloudflare à chaque publication. Le nom doit rester celui du Worker dans le tableau de bord.
+  "name": "jumeau-relais",
+  "main": "relais.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": { "bindings": [{ "name": "GARDIEN", "class_name": "Gardien" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Gardien"] }],
+  // Journal : seulement les pannes de la STM, pas les visites
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } }
+}

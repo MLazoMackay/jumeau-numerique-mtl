@@ -1,6 +1,6 @@
 import type { TransitMode } from '../../state/store'
 import { fetchData, fetchTile, type TileData } from '../tiles/codec'
-import { MODES, type Departure, type Line, type Path, type Station, type TimetableApi, type TripDetails, type Validity, type VehicleFrame } from './types'
+import { MODES, type Departure, type Line, type Path, type Run, type Station, type TimetableApi, type TripDetails, type Validity, type VehicleFrame } from './types'
 
 /**
  * Horaire compilé par pipeline/transit : position planifiée de chaque véhicule à la seconde (secondes choisies par allure.py).
@@ -204,6 +204,23 @@ class Pack {
     return { trip, start, end, ends: ends.sort(), longest }
   }
 
+  private runs = new Map<number, number[]>()
+  /** Parcours d'une ligne (rang dans le paquet), un par tracé : celui qui a le plus d'arrêts. */
+  patterns(line: number): number[] {
+    let r = this.runs.get(line)
+    if (!r) {
+      const by = new Map<number, number>()
+      const stops = (p: number) => this.patStart[p + 1] - this.patStart[p]
+      for (let p = 0; p < this.patLine.length; p++) {
+        if (this.patLine[p] !== line) continue
+        const q = by.get(this.patPath[p])
+        if (q === undefined || stops(p) > stops(q)) by.set(this.patPath[p], p)
+      }
+      this.runs.set(line, (r = [...by.values()]))
+    }
+    return r
+  }
+
   private calls = new Map<number, Int16Array>()
   /** Par parcours, rang de l'arrêt d'où l'on part vers la suite à cette station ; -1 si le parcours n'y passe pas ou y finit. */
   callsAt(station: number): Int16Array {
@@ -226,6 +243,8 @@ interface Feed {
   pack: number
   mode: number
   suburban: boolean
+  /** bus de la STM : les seuls dont la position réelle est publiée */
+  stmBus: boolean
   plans: (Plan | undefined)[]
   /** veille, jour même, lendemain */
   now: [Plan | null, Plan | null, Plan | null]
@@ -238,6 +257,8 @@ export class Timetable implements TimetableApi {
   readonly validity: Validity[] = []
   /** longueur (m) des véhicules : l'avant s'arrête une demi-longueur après le milieu du quai */
   readonly length: Record<TransitMode, number>
+  /** départs annulés selon la STM (voir live/) : ils ne sont pas annoncés aux stations */
+  cancelled: ReadonlySet<number> = new Set()
   /** appelé quand un paquet de bus vient d'être chargé */
   onload: ((pack: string) => void) | null = null
 
@@ -264,7 +285,7 @@ export class Timetable implements TimetableApi {
     index.packs.forEach((p, i) => {
       for (const f of p.feeds) {
         this.feeds.push({
-          info: f, pack: i, mode: MODES.indexOf(f.mode), suburban: f.mode === 'bus' && f.agency !== 'STM',
+          info: f, pack: i, mode: MODES.indexOf(f.mode), suburban: f.mode === 'bus' && f.agency !== 'STM', stmBus: f.mode === 'bus' && f.agency === 'STM',
           plans: [], now: [null, null, null], types: [0, 0, 0],
         })
         const agency = agencyName(f)
@@ -323,7 +344,7 @@ export class Timetable implements TimetableApi {
     }
   }
 
-  at(simTime: number, modes: Record<TransitMode, boolean>, suburban: boolean): VehicleFrame {
+  at(simTime: number, modes: Record<TransitMode, boolean>, suburban: boolean, stmBus = 1): VehicleFrame {
     this.setTime(simTime)
     const out = this.frame
     out.count = 0
@@ -334,13 +355,14 @@ export class Timetable implements TimetableApi {
         if (!this.asked[f.pack]) this.load(this.index.packs[f.pack].id).catch((e) => console.error('Horaire', e))
         continue
       }
-      for (let k = 0; k < 3; k++) {
+      const alpha = f.stmBus ? stmBus : 1
+      for (let k = 0; k < 3 && alpha > 0; k++) {
         const plan = f.now[k]
         const sec = (simTime - this.origin[k]) / 1000
         if (!plan || !plan.trip.length || sec < plan.start[0] - LAYOVER) continue
         const hi = upper(plan.start, sec + LAYOVER)
         for (let j = upper(plan.start, sec - LAYOVER - plan.longest - 1); j < hi; j++) {
-          if (sec < plan.end[j] + LAYOVER) this.emit(f, k, plan.trip[j], sec - plan.start[j], plan.end[j] - plan.start[j])
+          if (sec < plan.end[j] + LAYOVER) this.emit(f, k, plan.trip[j], sec - plan.start[j], plan.end[j] - plan.start[j], alpha)
         }
       }
     }
@@ -348,7 +370,7 @@ export class Timetable implements TimetableApi {
   }
 
   /** Ajoute un véhicule à la trame : r = secondes depuis le début du trajet. */
-  private emit(f: Feed, k: number, trip: number, r: number, total: number) {
+  private emit(f: Feed, k: number, trip: number, r: number, total: number, alpha: number) {
     const p = this.packs[f.pack]!
     const info = this.index.packs[f.pack]
     const prof = p.tripProf[trip]
@@ -404,8 +426,7 @@ export class Timetable implements TimetableApi {
     const a = p.pathStart[path]
     const b = p.pathStart[path + 1] - 1
     if (s < p.s[a] - 1 || s > p.s[b] + 1) return
-    if (this.frame.count === this.frame.trip.length) this.frame = grow(this.frame)
-    const out = this.frame
+    const out = this.room(1)
     const i = out.count++
     out.trip[i] = this.tripId(k, info.trip0 + trip)
     out.line[i] = info.line0 + p.patLine[pat]
@@ -413,13 +434,21 @@ export class Timetable implements TimetableApi {
     out.path[i] = info.path0 + path
     out.s[i] = s
     out.speed[i] = v
-    out.fade[i] = Math.max(0, Math.min(1, (r + LAYOVER) / 3, (total + LAYOVER - r) / 3))
+    out.fade[i] = alpha * Math.max(0, Math.min(1, (r + LAYOVER) / 3, (total + LAYOVER - r) / 3))
+    out.bus[i] = 0
   }
 
-  counts(simTime: number): Record<TransitMode, number> {
+  /** La trame courante, avec de la place pour n véhicules de plus. */
+  room(n: number): VehicleFrame {
+    while (this.frame.count + n > this.frame.trip.length) this.frame = grow(this.frame)
+    return this.frame
+  }
+
+  counts(simTime: number, stmBus = true): Record<TransitMode, number> {
     this.setTime(simTime)
     const out: Record<TransitMode, number> = { metro: 0, bus: 0, rem: 0, train: 0 }
     for (const f of this.feeds) {
+      if (f.stmBus && !stmBus) continue
       for (let k = 0; k < 3; k++) {
         const sec = (simTime - this.origin[k]) / 1000
         if (sec < 0) continue
@@ -531,15 +560,9 @@ export class Timetable implements TimetableApi {
   }
 
   details(trip: number, simTime: number): TripDetails | null {
-    const id = trip & TRIP_MASK
-    const k = this.index.packs.findIndex((p) => id >= p.trip0 && id < p.trip0 + p.trips)
-    const p = this.packs[k]
-    if (!p) return null
-    const t = id - this.index.packs[k].trip0
-    // numéro de jour modulo 4096 : on reprend le plus proche de l'heure simulée
-    const near = Math.floor(simTime / DAY) - this.epoch
-    const day = near + ((((trip >> TRIP_BITS) - near + 2048) & DAY_MASK) - 2048)
-    const start = serviceOrigin(day + this.epoch) + p.tripStart[t] * 1000
+    const at = this.locateTrip(trip, simTime)
+    if (!at) return null
+    const { k, p, t, start } = at
     const prof = p.tripProf[t]
     const pat = p.profPat[prof]
     const base = p.profStart[prof]
@@ -575,7 +598,7 @@ export class Timetable implements TimetableApi {
           if (i < 0) continue
           const at = p.profStart[prof] + i
           const dep = plan.start[j] + p.dep[at]
-          if (dep < sec || dep > until) continue
+          if (dep < sec || dep > until || (this.cancelled.size && this.cancelled.has(this.tripId(k, info.trip0 + plan.trip[j])))) continue
           const line = info.line0 + p.patLine[pat]
           const headsign = p.heads[p.patHead[pat]]
           const key = `${line} ${headsign}`
@@ -594,7 +617,87 @@ export class Timetable implements TimetableApi {
 
   /** Identifiant stable d'un départ : jour de service (0 = veille, 1 = jour même, 2 = lendemain) et numéro. */
   private tripId(k: number, trip: number) {
-    return (((this.day + k - 1 - this.epoch) & DAY_MASK) << TRIP_BITS) | trip
+    return this.idOf(this.day + k - 1, trip)
+  }
+  /** `day` : numéro du jour de service depuis 1970. */
+  private idOf(day: number, trip: number) {
+    return (((day - this.epoch) & DAY_MASK) << TRIP_BITS) | trip
+  }
+
+  // ---------------------------------------------------------------- bus de la STM à leur position réelle (live/)
+
+  /** Vrai quand l'horaire des bus de la STM est lu. */
+  get stmReady() {
+    return !!this.packs[this.stm]
+  }
+  private get stm() {
+    return this.index.packs.findIndex((p) => p.id === 'stm')
+  }
+  private stmLines = new Map<string, number>()
+  /** Rang d'une ligne de bus de la STM. Une ligne absente de l'horaire compilé est ajoutée : un bus qui y roule est bien réel. */
+  stmLine(short: string): number {
+    let i = this.stmLines.get(short)
+    if (i === undefined) {
+      i = this.lines.findIndex((l) => l.agency === 'STM' && l.mode === 'bus' && l.short === short)
+      if (i < 0) i = this.lines.push({ id: `STM-${short}`, mode: 'bus', agency: 'STM', short, long: '', color: '#009EE0', textColor: '#FFFFFF', suburban: false }) - 1
+      this.stmLines.set(short, i)
+    }
+    return i
+  }
+
+  /** Départs d'une ligne de bus de la STM un jour de service (numéro depuis 1970), à `slack` secondes près de `start`, du plus proche au plus loin. */
+  departures(line: number, day: number, start: number, slack: number): number[] {
+    const k = this.stm
+    const p = this.packs[k]
+    const f = this.feeds.find((x) => x.stmBus)
+    if (!p || !f) return []
+    const ty = dayType(f.info, day - this.epoch, day)
+    const plan = (f.plans[ty] ??= p.plan(f.info.types[ty]))
+    const info = this.index.packs[k]
+    const out: number[] = []
+    for (let j = upper(plan.start, start - slack - 1); j < plan.start.length && plan.start[j] <= start + slack; j++) {
+      if (info.line0 + p.patLine[p.profPat[p.tripProf[plan.trip[j]]]] === line) out.push(j)
+    }
+    return out.sort((a, b) => Math.abs(plan.start[a] - start) - Math.abs(plan.start[b] - start)).map((j) => this.idOf(day, info.trip0 + plan.trip[j]))
+  }
+
+  /** Parcours et horaire d'un départ. `near` : instant proche, qui lève l'ambiguïté du numéro de jour. */
+  run(trip: number, near: number): Run | null {
+    const at = this.locateTrip(trip, near)
+    if (!at) return null
+    const { k, p, t, start } = at
+    const prof = p.tripProf[t]
+    const [a, b] = [p.profStart[prof], p.profStart[prof + 1]]
+    return { ...this.pattern(k, p.profPat[prof]), trip, arr: p.arr.subarray(a, b), dep: p.dep.subarray(a, b), start }
+  }
+
+  /** Parcours d'une ligne de bus de la STM, un par tracé, sans horaire. */
+  runs(line: number): Run[] {
+    const k = this.stm
+    return this.packs[k]?.patterns(line - this.index.packs[k].line0).map((q) => this.pattern(k, q)) ?? []
+  }
+
+  private pattern(k: number, pat: number): Run {
+    const p = this.packs[k]!
+    const info = this.index.packs[k]
+    const a = p.patStart[pat]
+    return {
+      trip: -1, line: info.line0 + p.patLine[pat], path: info.path0 + p.patPath[pat], headsign: p.heads[p.patHead[pat]],
+      s: p.patS.subarray(a, p.patStart[pat + 1]), arr: NONE, dep: NONE, start: 0, stop: (i) => p.stops[p.patStop[a + i]],
+    }
+  }
+
+  /** Paquet, rang et départ (ms epoch) d'un trajet ; null si son horaire n'est pas chargé. */
+  private locateTrip(trip: number, near: number) {
+    const id = trip & TRIP_MASK
+    const k = this.index.packs.findIndex((p) => id >= p.trip0 && id < p.trip0 + p.trips)
+    const p = this.packs[k]
+    if (!p) return null
+    const t = id - this.index.packs[k].trip0
+    // numéro de jour modulo 4096 : on reprend le plus proche de l'heure simulée
+    const n = Math.floor(near / DAY) - this.epoch
+    const day = n + ((((trip >> TRIP_BITS) - n + 2048) & DAY_MASK) - 2048)
+    return { k, p, t, start: serviceOrigin(day + this.epoch) + p.tripStart[t] * 1000 }
   }
 
   covered(simTime: number, mode: TransitMode, suburban = true): boolean {
@@ -615,6 +718,7 @@ export class Timetable implements TimetableApi {
   }
 }
 
+const NONE = new Int32Array(0)
 const byTime = (a: Departure, b: Departure) => a.time - b.time
 /** Nom affiché d'un réseau ; les secteurs d'exo sont regroupés. */
 const agencyName = (f: FeedInfo) => (f.agency === 'exo' ? `exo (${f.mode === 'bus' ? 'bus' : 'trains'})` : f.agency)
@@ -635,13 +739,13 @@ function dayType(f: FeedInfo, d: number, unix: number): number {
 function makeFrame(n: number): VehicleFrame {
   return {
     count: 0, trip: new Int32Array(n), line: new Uint16Array(n), mode: new Uint8Array(n), path: new Uint32Array(n),
-    s: new Float32Array(n), speed: new Float32Array(n), fade: new Float32Array(n),
+    s: new Float32Array(n), speed: new Float32Array(n), fade: new Float32Array(n), bus: new Uint16Array(n),
   }
 }
 function grow(f: VehicleFrame): VehicleFrame {
   const g = makeFrame(f.trip.length * 2)
   g.count = f.count
-  for (const k of ['trip', 'line', 'mode', 'path', 's', 'speed', 'fade'] as const) g[k].set(f[k])
+  for (const k of ['trip', 'line', 'mode', 'path', 's', 'speed', 'fade', 'bus'] as const) g[k].set(f[k])
   return g
 }
 

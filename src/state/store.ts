@@ -56,6 +56,8 @@ export interface Selection {
   title: string
   lines: { label: string; value: string }[]
   color?: string
+  /** avis de la STM sur la ligne, dans ses mots */
+  note?: string
 }
 
 export interface LiveState {
@@ -75,11 +77,28 @@ export interface LiveState {
   selection: Selection | null
 }
 
+/** Temps réel de la STM, publié par la couche transport (src/engine/transit/live). */
+export interface DirectState {
+  /** `absent` : site publié sans relais ; `repos` : heure déplacée ou bus masqués ; `panne` : l'horaire planifié tient lieu */
+  etat: 'absent' | 'repos' | 'attente' | 'direct' | 'panne'
+  /** bus à leur position réelle */
+  bus: number
+  /** heure des dernières positions reçues, ms, horloge de l'appareil ; 0 : aucune */
+  recu: number
+  /** vrai si les positions viennent du simulateur de développement */
+  simule: boolean
+  /** messages du métro autres que « service normal », dans les mots de la STM */
+  metro: { lines: string[]; text: string }[]
+  /** lignes de bus touchées par un avis */
+  lignesAvis: number
+}
+
 export interface AppState {
   view: ViewState
   transit: TransitState
   clock: ClockState
   live: LiveState
+  direct: DirectState
   /** `dernier` : panneau rendu par le bouton « Afficher le panneau » quand `panel` est null */
   ui: { panel: PanelId | null; dernier: PanelId; theme: 'auto' | 'clair' | 'sombre' }
   setView: (p: Partial<ViewState>) => void
@@ -88,6 +107,7 @@ export interface AppState {
   /** saut dans le temps demandé par l'utilisateur */
   setTime: (ms: number) => void
   setLive: (p: Partial<LiveState>) => void
+  setDirect: (p: Partial<DirectState>) => void
   setUi: (p: Partial<AppState['ui']>) => void
   resetView: () => void
 }
@@ -106,12 +126,14 @@ export const useApp = create<AppState>()((set) => ({
   transit: { modes: { metro: true, bus: false, rem: true, train: true }, suburbanBuses: true, tracks: true, stops: true, follow: null },
   clock: { live: true, playing: true, speed: 1, now: Date.now() },
   live: { ready: false, coupure: false, loading: 0, fps: 60, heading: 0, pitch: 55, distance: 1800, place: '', counts: { metro: 0, bus: 0, rem: 0, train: 0 }, dark: false, selection: null },
+  direct: { etat: 'absent', bus: 0, recu: 0, simule: false, metro: [], lignesAvis: 0 },
   ui: { panel: 'vue', dernier: 'vue', theme: 'auto' },
   setView: (p) => set((s) => ({ view: { ...s.view, ...p } })),
   setTransit: (p) => set((s) => ({ transit: { ...s.transit, ...p } })),
   setClock: (p) => set((s) => ({ clock: { ...s.clock, ...p } })),
   setTime: (ms) => set((s) => ({ clock: { ...s.clock, live: false, now: ms } })),
   setLive: (p) => set((s) => ({ live: { ...s.live, ...p } })),
+  setDirect: (p) => set((s) => ({ direct: { ...s.direct, ...p } })),
   setUi: (p) => set((s) => ({ ui: { ...s.ui, ...p, dernier: p.panel ?? s.ui.panel ?? s.ui.dernier } })),
   resetView: () => set({ view: DEFAULT_VIEW }),
 }))

@@ -15,6 +15,8 @@ export class Follow {
   private hold = 0
   private ox = 0
   private oy = 0
+  private x = 0
+  private y = 0
   private down = new Map<number, { x: number; y: number; pan: boolean }>()
   private ac = new AbortController()
 
@@ -52,6 +54,17 @@ export class Follow {
       this.ox = rig.now.x - x
       this.oy = rig.now.y - y
     }
+    // Véhicule reparu ailleurs (bus réel corrigé, passage au direct) : la caméra le rejoint en douceur au lieu de sauter avec lui
+    else {
+      const jx = x - this.x - vx * dt
+      const jy = y - this.y - vy * dt
+      if (Math.hypot(jx, jy) > 60 + 0.5 * Math.hypot(vx, vy) * dt) {
+        this.ox -= jx
+        this.oy -= jy
+      }
+    }
+    this.x = x
+    this.y = y
     if (this.hold > 0) {
       this.hold -= dt
       this.ox = rig.now.x - x

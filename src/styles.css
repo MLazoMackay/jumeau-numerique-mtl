@@ -155,10 +155,11 @@ canvas.carte:focus-visible:not([data-souris]) { outline: 2px solid var(--ink); o
 
 @media (max-width: 767px) {
   .scene, :root[data-panneau='ouvert'] .scene { inset: 0 0 calc(56px + env(safe-area-inset-bottom)) 0; }
-  .tete { --l: calc(100cqw - 16px); top: 8px; }
+  .tete { --l: calc(100cqw - 16px); top: 8px; z-index: 2; }
   .commandes { top: 60px; right: 8px; bottom: auto; }
   .temps { bottom: 26px; width: calc(100cqw - 16px); height: auto; }
-  .fiche { inset: auto 8px 136px; width: auto; max-height: calc(100% - 210px); }
+  /* Une fiche longue monte devant les commandes : sa croix reste toujours libre */
+  .fiche { inset: auto 8px 136px; z-index: 1; width: auto; max-height: calc(100% - 210px); }
   .pied { inset: auto 10px 6px; }
   .panneau {
     position: absolute;

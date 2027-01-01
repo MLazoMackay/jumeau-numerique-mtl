@@ -54,6 +54,7 @@ export function FicheSelection() {
           ))}
         </dl>
       )}
+      {s.note && <p className="mt-1 rounded-md bg-surface-2 p-2.5 text-note break-words text-ink-2"><span className="font-semibold text-ink">Avis de la STM.</span> {s.note}</p>}
       {s.kind === 'vehicule' && (
         <button type="button" aria-pressed={suivi} onClick={() => suivre(suivi ? null : s.id)} className="mt-2 flex h-9 w-full items-center justify-center gap-2 rounded-md bg-ink font-semibold text-on-ink hover:bg-ink-2 active:scale-[0.985] aria-pressed:bg-control aria-pressed:text-ink">
           {suivi && <LocateFixed size={15} />} {suivi ? 'Arrêter le suivi' : 'Suivre'}

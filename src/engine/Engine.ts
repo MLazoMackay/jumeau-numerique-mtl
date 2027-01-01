@@ -82,14 +82,17 @@ export class Engine {
       if (s.clock !== clock && s.clock.now !== clock.now && s.clock.now !== this.published) this.simTime = s.clock.now
       clock = s.clock
     })
-    canvas.addEventListener('pointerdown', (e) => (this.press = { x: e.clientX, y: e.clientY, t: e.timeStamp }))
-    canvas.addEventListener('pointerup', (e) => {
+    canvas.addEventListener('pointerdown', (e) => (this.press = { x: e.clientX, y: e.clientY, t: e.timeStamp, held: Infinity }))
+    canvas.addEventListener('pointerup', (e) => (this.press.held = e.timeStamp - this.press.t))
+    // Choisir au `click` et non au `pointerup` : au doigt, la fiche s'ouvrirait avant le clic, qui tomberait alors sur son bouton « Suivre »
+    canvas.addEventListener('click', (e) => {
       const p = this.press
-      if (e.button === 0 && e.timeStamp - p.t < 350 && Math.hypot(e.clientX - p.x, e.clientY - p.y) < 5) this.pick(e.offsetX, e.offsetY)
+      if (p.held < 350 && Math.hypot(e.clientX - p.x, e.clientY - p.y) < 5) this.pick(e.offsetX, e.offsetY)
     })
     this.resize()
   }
-  private press = { x: 0, y: 0, t: 0 }
+  /** dernier appui sur la carte ; `held` : sa durée, ms, connue une fois relâché */
+  private press = { x: 0, y: 0, t: 0, held: Infinity }
   private ray = new THREE.Raycaster()
   private published = 0
   /** vrai quand toutes les couches ont lu leur manifeste */

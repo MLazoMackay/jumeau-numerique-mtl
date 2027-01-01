@@ -95,7 +95,7 @@ La zone libre décide (requêtes de conteneur `scene`), pas la fenêtre.
 
 Fenêtre de moins de 520 px de haut : commandes réduites à l'essentiel, fiche à leur gauche.
 Sous 768 px : le rail devient une barre en bas (icône et nom : panneaux et Sources), le panneau une feuille à deux crans (48 % et 86 %), la recherche prend toute la largeur en haut.
-Les commandes passent dessous à droite, avec le partage ; le thème se règle dans le panneau Vue.
+Les commandes passent dessous à droite, avec le partage, et une fiche longue se place devant elles ; le thème se règle dans le panneau Vue.
 
 ### Clavier
 
@@ -108,6 +108,16 @@ Les commandes passent dessous à droite, avec le partage ; le thème se règle d
 
 Dans un champ de texte ou une fenêtre ouverte, Ctrl B et / ne font rien (`src/app/lib/clavier.ts`).
 L'anneau de focus de la carte s'éteint au clic. Seules les touches qui mènent à la carte ou la déplacent (Tab, flèches, + et -) le rallument, jamais un raccourci.
+
+## Temps réel
+
+Dans le panneau Transport, sous « Bus » : point d'encre, « STM en direct » et l'âge des positions, en une ligne. Le point est noir, comme celui de « Maintenant » :
+la couleur reste aux lignes. Sous la liste, un encadré pour le direct (combien de bus, source) précède celui des horaires planifiés (tout le reste).
+Un avis du métro se place sous « Métro », avec la pastille de sa ligne, et seulement à l'heure « Maintenant ». Il s'efface si la STM ne le confirme plus.
+Le nombre de lignes de bus touchées ne paraît qu'en direct : sans bus réel, aucune fiche ne porterait l'avis.
+Fiche d'un bus réel : ligne, direction, prochain arrêt, horaire (« 3 min de retard », « À l'heure »), affluence, puis « Position en direct » et son âge.
+Une ligne sans donnée ne paraît pas. Hors de son tracé, le prochain arrêt devient « Hors du trajet prévu ». L'avis de la STM sur la ligne suit, en note.
+Sans relais (`VITE_RELAIS`), rien de tout cela n'existe à l'écran.
 
 ## Recherche
 
@@ -138,7 +148,10 @@ Un lien partagé en pause montre 1x, la vitesse à laquelle la lecture reprendra
 
 ## Mots
 
-- Toujours « horaires planifiés », jamais « en direct » : les véhicules suivent l'horaire publié.
+- « En direct » est réservé aux bus de la STM dont la position réelle est reçue, toujours avec son âge (« il y a 8 s »). Tout le reste est « planifié ».
+- Une panne se dit en une ligne, sans alarme : « STM : positions en direct indisponibles, horaire planifié. » Des données d'essai se disent « simulation », jamais « en direct ».
+- Les avis de la STM sont cités dans ses mots, sous « Avis de la STM ». Rien ne s'affiche quand le service est normal.
+- Ne jamais laisser croire à un site officiel : la STM est nommée comme source, pas comme auteur.
 - Heures « 8 h 05 », dates « mardi 29 décembre 2026 », espaces insécables avant : ; ? ! % et les unités (`src/app/lib/temps.ts`, `format.ts`).
 - Une action garde son nom du début à la fin : « Partager : copier le lien », puis « Lien copié ».
 

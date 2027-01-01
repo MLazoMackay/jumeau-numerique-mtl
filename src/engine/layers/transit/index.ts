@@ -1,9 +1,12 @@
 import * as THREE from 'three'
-import { useApp, type Selection, type TransitMode } from '../../../state/store'
+import { type DirectState, useApp, type Selection, type TransitMode } from '../../../state/store'
 import type { Engine } from '../../Engine'
 import { shared } from '../../lighting/Lighting'
 import { VALUES } from '../../lighting/palette'
 import { loadTimetable, serviceOrigin, type Timetable } from '../../transit/Timetable'
+import { GROUND, LiveBuses } from '../../transit/live/LiveBuses'
+import { workerRead } from '../../transit/live/read'
+import { RELAIS } from '../../transit/live/relais'
 import { MODES, type Station, type VehicleFrame } from '../../transit/types'
 import type { Frame, Layer, Pick } from '../../types'
 import type { LabelsApi, PointLabel } from '../labels/types'
@@ -11,7 +14,7 @@ import { type Car, type Consist, consistFor, LIVERY_OF } from './fleet'
 import { Follow } from './follow'
 import { BUILD, type CarKind } from './geometry'
 import { type Spot, stationSpots, trimWay } from './align'
-import { stationId, stationInfo, tripOf, vehicleInfo } from './info'
+import { busId, busOf, liveInfo, stationId, stationInfo, tripOf, vehicleId, vehicleInfo } from './info'
 import { Lines, screenUniforms } from './lines'
 import { disposeVehicleMaterials, vehicleMaterial, vehicleUniforms } from './livery'
 import { Pills, type StopMark, Stops } from './marks'
@@ -27,6 +30,7 @@ const CAP: Record<CarKind, number> = { bus: 1500, articFront: 400, articRear: 40
 const STOPS_FAR = 1100
 const SEEN = 10
 
+const NONE: DirectState['metro'] = []
 const smooth = THREE.MathUtils.smoothstep
 
 /** Instances d'une voiture : `under` = vue à travers le sol. */
@@ -140,6 +144,9 @@ export default class TransitLayer implements Layer {
   readonly object = new THREE.Group()
   /** horaire compilé, lu aussi par l'interface */
   timetable?: Timetable
+  /** bus de la STM à leur position réelle, si le site est publié avec un relais */
+  live?: LiveBuses
+  private reader?: ReturnType<typeof workerRead>
   moving = false
   private casting = false
   /** durée lissée de la mise à jour, ms, et véhicules dessinés */
@@ -191,6 +198,11 @@ export default class TransitLayer implements Layer {
     this.follow.onStop = () => useApp.getState().setTransit({ follow: null })
     this.rgb = tt.lines.map((l) => parseInt(l.color.slice(1), 16))
     this.timetable = tt
+    if (RELAIS) {
+      this.reader = workerRead()
+      this.live = new LiveBuses(tt, RELAIS, this.reader.read, (x, y) => engine.terrain.at(x, y) + 0.3)
+      this.live.onSwitch = this.keep
+    }
     this.spots = stationSpots(tt, (i) => this.way(i))
     this.lines = new Lines(tt, (i) => this.way(i), (i) => trimWay(tt, i, (k) => this.way(k), this.spots))
     this.object.add(this.lines.object, this.stops.object, this.stations.object, this.pills.object)
@@ -214,7 +226,7 @@ export default class TransitLayer implements Layer {
   }
 
   private way(i: number): Way {
-    const w = this.ways[i]
+    const w = i < GROUND ? this.ways[i] : this.live?.way(i)
     if (w) return w
     const p = this.timetable!.path(i)
     return (this.ways[i] = makeWay(p, this.engine.terrain.at, p.mode !== 'bus'))
@@ -271,7 +283,14 @@ export default class TransitLayer implements Layer {
     this.uniforms(f)
     this.lines.update(tr.modes, tr.suburbanBuses, tr.tracks, f.distance, f.dt, this.budget, this.spend)
 
-    const fr = (this.frame = tt.at(f.simTime, tr.modes, tr.suburbanBuses))
+    const { live } = this
+    const sel = tripOf(st.live.selection?.id)
+    const follow = tripOf(tr.follow)
+    const selBus = this.slot(st.live.selection?.id)
+    const followBus = this.slot(tr.follow)
+    live?.update(st.clock.live, tr.modes.bus, selBus > 0 || followBus > 0)
+    tt.at(f.simTime, tr.modes, tr.suburbanBuses, live ? 1 - live.mix : 1)
+    const fr = (this.frame = live ? live.emit() : tt.room(0))
     for (const x of this.fleets.values()) x.begin()
     for (const x of this.ghosts.values()) x.begin()
     this.pills.n = 0
@@ -281,16 +300,16 @@ export default class TransitLayer implements Layer {
     const pillBus = smooth(D, PILL.bus[0], PILL.bus[1])
     const pillRail = smooth(D, PILL.rail[0], PILL.rail[1])
     const rush = this.rush(f.simTime)
-    const sel = tripOf(st.live.selection?.id)
-    const follow = tripOf(tr.follow)
     let followed = false
     this.stats.cars = 0
     // À rebours : les bus d'abord, puis les trains, le REM et le métro par-dessus
     for (let i = fr.count - 1; i >= 0; i--) {
       const trip = fr.trip[i]
-      const chosen = trip === sel || trip === follow
+      const bus = fr.bus[i]
+      const tracked = bus ? bus === followBus : trip === follow
+      const chosen = tracked || (bus ? bus === selBus : trip === sel)
       const ok = this.place(fr, i, this.consist(fr, i, rush), D, grow, MODES[fr.mode[i]] === 'bus' ? pillBus : pillRail, engine, chosen)
-      if (ok && trip === follow) {
+      if (ok && tracked) {
         followed = true
         const rate = st.clock.live ? 1 : st.clock.playing ? st.clock.speed : 0
         const o = (this.seenN - 1) * SEEN
@@ -303,8 +322,8 @@ export default class TransitLayer implements Layer {
     }
     if (!followed) {
       this.follow.stop()
-      // trajet terminé, ou mode masqué
-      if (tr.follow !== null && this.pending() === 0) useApp.getState().setTransit({ follow: null })
+      // trajet terminé, ou mode masqué ; `keep` a pu le remettre sur un autre identifiant pendant cette image
+      if (tr.follow !== null && this.pending() === 0 && useApp.getState().transit.follow === tr.follow) useApp.getState().setTransit({ follow: null })
     }
     const cast = D < 2600 && engine.view.shadows
     const { warm } = engine
@@ -326,6 +345,37 @@ export default class TransitLayer implements Layer {
     this.publish(f, fr)
     this.stats.ms += (performance.now() - t0 - this.stats.ms) * 0.05
   }
+  /** Rang (à partir de 1) du bus réel choisi, 0 sinon. */
+  private slot(id: string | null | undefined): number {
+    const b = busOf(id)
+    return b === null ? 0 : (this.live?.find(b)?.slot ?? -1) + 1
+  }
+  /** Passage du planifié au direct, ou l'inverse : la fiche et le suivi restent sur le même bus, ou se ferment s'il n'y est pas. */
+  private keep = (on: boolean) => {
+    const tt = this.timetable!
+    const live = this.live!
+    const st = useApp.getState()
+    const turn = (id: string): string | null => {
+      const trip = tripOf(id)
+      const b = busOf(id)
+      if (on && trip !== null) {
+        const l = tt.details(trip, this.engine.simTime)?.line
+        if (l?.mode !== 'bus' || l.agency !== 'STM') return id
+        const same = live.onTrip(trip)
+        return same ? busId(same.id) : null
+      }
+      if (on || b === null) return id
+      const run = live.find(b)?.match.run
+      return run && run.trip >= 0 ? vehicleId(run.trip) : null
+    }
+    const { selection } = st.live
+    const id = selection && turn(selection.id)
+    if (selection && id !== selection.id) st.setLive({ selection: id ? { ...selection, id, note: undefined } : null })
+    const follow = st.transit.follow && turn(st.transit.follow)
+    if (follow !== st.transit.follow) st.setTransit({ follow })
+    this.publishAt = 0
+  }
+
   private budget = () => this.engine.takeBuildBudget()
   private spend = (ms: number) => this.engine.spendBuildBudget(ms)
 
@@ -377,7 +427,7 @@ export default class TransitLayer implements Layer {
     const ppm = screenUniforms.uK.value / w
     const away = Math.min(1, D / w)
     // Apparition et disparition : au terminus (horaire) et aux limites de la carte
-    let a = fr.fade[i] * Math.min(1, Math.max(0, (s - S[0]) / 15), Math.max(0, (S[way.n - 1] - s) / 15))
+    let a = fr.bus[i] ? fr.fade[i] : fr.fade[i] * Math.min(1, Math.max(0, (s - S[0]) / 15), Math.max(0, (S[way.n - 1] - s) / 15))
     if (a <= 0.01 && !chosen) return false
     a = a * a * (3 - 2 * a)
     // Largeur visée à l'écran, corrigée du raccourci quand le véhicule traverse une vue inclinée
@@ -391,7 +441,7 @@ export default class TransitLayer implements Layer {
     const kl = Math.pow(k, bus ? 0.5 : 0.28)
     // Un modèle grossi s'élargit plus qu'il ne s'allonge ou ne monte : vu d'en haut, il tend vers la pastille
     const kh = Math.pow(k, bus ? 0.6 : 0.4)
-    const rgb = this.rgb[fr.line[i]]
+    const rgb = (this.rgb[fr.line[i]] ??= parseInt(this.timetable!.lines[fr.line[i]].color.slice(1), 16))
     const half = (c.length * kl) / 2
     // Bouts du véhicule : cap de la pastille, clic, suivi
     cur.to(mid + half * 0.8)
@@ -624,7 +674,9 @@ export default class TransitLayer implements Layer {
     if (best) {
       const o = (best - 1) * SEEN
       const V = this.seen
-      const info = vehicleInfo(tt, fr.trip[V[o + 7]], simTime)
+      const bus = fr.bus[V[o + 7]] && this.live?.in(fr.bus[V[o + 7]] - 1)
+      const info = bus ? liveInfo(tt, this.live!, bus) : vehicleInfo(tt, fr.trip[V[o + 7]], simTime)
+      if (bus) this.live!.hurry()
       const d = Math.hypot((V[o] + V[o + 3]) / 2 - cam.position.x, V[o + 1] - cam.position.y, (V[o + 2] + V[o + 5]) / 2 - cam.position.z)
       // Une pastille ou un métro sont dessinés par-dessus la ville ; un modèle de surface peut être derrière un immeuble
       if (info) return { distance: !V[o + 8] || V[o + 9] ? 1 : Math.max(1, d - V[o + 8] - 4), selection: info }
@@ -638,7 +690,11 @@ export default class TransitLayer implements Layer {
     const tt = this.timetable!
     if (now > this.countAt) {
       this.countAt = now + 1000
-      const c = tt.counts(f.simTime)
+      const { live } = this
+      const real = live?.phase === 'direct'
+      const c = tt.counts(f.simTime, !real)
+      if (real) c.bus += live.count
+      if (live) this.direct(live)
       const old = useApp.getState().live.counts
       if (MODES.some((m) => c[m] !== old[m])) useApp.getState().setLive({ counts: c })
     }
@@ -647,10 +703,14 @@ export default class TransitLayer implements Layer {
     const sel = useApp.getState().live.selection
     if (!sel || (sel.kind !== 'vehicule' && sel.kind !== 'station')) return
     const trip = tripOf(sel.id)
+    const bus = busOf(sel.id)
     let next: Selection | null
-    if (trip !== null) {
+    if (bus !== null) {
+      const b = this.live?.find(bus)
+      next = b ? liveInfo(tt, this.live!, b) : null
+    } else if (trip !== null) {
       let running = false
-      for (let i = 0; i < fr.count && !running; i++) running = fr.trip[i] === trip
+      for (let i = 0; i < fr.count && !running; i++) running = !fr.bus[i] && fr.trip[i] === trip
       next = running ? vehicleInfo(tt, trip, f.simTime) : null
     } else {
       const s = this.marks.find((k) => stationId(k.s.id) === sel.id)?.s
@@ -664,7 +724,16 @@ export default class TransitLayer implements Layer {
   }
   private lastPublished: Selection | null = null
 
+  /** État du temps réel pour l'interface, seulement s'il a changé. */
+  private direct(live: LiveBuses) {
+    const metro = live.service?.metro ?? NONE
+    const next: DirectState = { etat: live.phase, bus: live.count, recu: live.recu, simule: live.sim, metro, lignesAvis: live.service ? Object.keys(live.service.bus).length : 0 }
+    const old = useApp.getState().direct
+    if ((Object.keys(next) as (keyof DirectState)[]).some((k) => next[k] !== old[k])) useApp.getState().setDirect(next)
+  }
+
   dispose() {
+    this.reader?.dispose()
     this.follow?.dispose()
     this.lines?.dispose()
     this.pills.dispose()

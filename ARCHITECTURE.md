@@ -1,6 +1,7 @@
 # Architecture
 
 Jumeau numérique 3D de l'agglomération de Montréal : une app web statique, sans serveur ni clé d'API.
+Seule exception, facultative : le relais des bus en temps réel (voir « Temps réel »). Sans lui, tout le reste fonctionne.
 Ce document fixe les contrats entre le pipeline (Python) et le moteur (TypeScript). Le modifier avant le code.
 
 ## Vue d'ensemble
@@ -98,6 +99,41 @@ recule par-dessus quand on le ramène en arrière.
 Règle de l'horaire (`pipeline/transit/allure.py`) : une source à la seconde garde sa seconde publiée ; une source à la minute garde sa minute
 publiée, et la seconde du départ y est choisie pour une allure plausible. Un tronçon impossible retarde le véhicule du strict nécessaire, mais
 l'heure affichée reste l'heure publiée.
+
+## Temps réel
+
+Bus de la STM à leur position réelle, seulement si le site est construit avec `VITE_RELAIS` (adresse du relais, `relais/LISEZMOI.md`). Vide ou absente :
+aucune requête, aucun mot de plus dans l'interface. La clé de la STM reste au relais. Le métro n'a pas de position publiée : il suit l'horaire.
+
+Contrat du relais : `GET /bus` et `GET /trajets` (GTFS temps réel, protobuf), `GET /etat` (JSON de l'API i3), sans modification, avec `x-recu` = heure de
+réponse de la STM en ms ; 503 et `{"erreur"}` si rien de récent. L'en-tête `x-simulateur` marque des données inventées : l'interface écrit alors « simulation ».
+
+`src/engine/transit/live/`, sans three ni React :
+
+| Fichier | Rôle |
+|---|---|
+| `proto.ts` | lecteur protobuf des seuls champs utiles ; saute l'inconnu, garde ce qui précède une coupure |
+| `status.ts` | état du service, lecture tolérante : le format n'est documenté que derrière un compte |
+| `read.ts`, `worker.ts`, `poll.ts` | demande et décodage hors du fil principal ; rythme du relais (15, 60 et 120 s), puis 5 à 60 s entre les essais |
+| `match.ts` | rattachement d'une position à un tracé |
+| `motion.ts`, `trace.ts` | mouvement continu entre deux positions, en colonnes sans allocation |
+| `LiveBuses.ts` | flotte, passage entre planifié et direct, prochain arrêt et retard |
+
+- **Rythme.** Les demandes partent des images du moteur : onglet caché, rien ne part. `/bus` seulement si l'heure est sur « Maintenant » et les bus affichés ;
+  `/trajets` seulement si la fiche ou le suivi d'un bus réel est ouvert ; `/etat` dès que l'heure est sur « Maintenant ».
+- **Rattachement.** Ligne, heure de départ et jour de service donnent le départ ; position et cap choisissent le sens. Sinon le tracé de la ligne le plus
+  proche (45 m), sinon le bus reste au sol, à l'endroit reçu. Les identifiants de trajet publiés ne sont pas compilés : ligne, heure et jour désignent
+  un seul départ dans 92 % des cas en semaine, et un par sens presque toujours dans les autres. Ils ajouteraient 255 Ko aux 1 290 de `stm.bin` et changent à chaque horaire.
+- **Mouvement.** Le bus vise l'endroit où il est sans doute rendu, 30 s d'avance au plus (`HORIZON`), puis s'arrête. En avance, il attend ; il ne recule jamais. Un
+  écart trop grand ou un changement de tracé se règle par un fondu. Sans nouvelle depuis 2 min, il s'efface.
+- **Passage.** L'horaire reste affiché tant que la première réponse n'est pas placée, puis un fondu de 0,8 s. Retour à l'horaire si l'heure est déplacée, si la flotte
+  reçue est vide, ou si ses positions ont plus de 90 s. En direct, aucun bus planifié de la STM n'est dessiné ni compté. La fiche et le suivi restent sur le même départ.
+- **Avis.** Sans nouvelle copie de `/etat` depuis 4 min, les avis s'effacent : l'incident est peut-être fini. Cette durée se compte sans l'heure de l'appareil, qui peut être fausse.
+- **Horloge de l'appareil.** `x-recu` en donne l'écart. Il est corrigé dès que l'âge de la copie ne peut plus l'expliquer : 3 min pour la première réponse, qui peut être
+  une copie de secours, 30 s pour une copie qui vient de remplacer la précédente.
+- **Trame.** `VehicleFrame.bus` > 0 désigne un bus réel. Identifiant de sélection : `b:<véhicule>`, contre `v<départ>` pour un véhicule planifié.
+
+Essai sans clé : `node scripts/relais-essai.mjs`, puis `VITE_RELAIS=http://127.0.0.1:8787 npm run dev`. Le simulateur ne sert jamais en production.
 
 ## Lien
 

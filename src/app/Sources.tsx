@@ -1,6 +1,7 @@
 import { Dialog } from '@base-ui/react/dialog'
 import { ExternalLink, X } from 'lucide-react'
 import type { ComponentProps, ReactNode } from 'react'
+import { RELAIS } from '../engine/transit/live/relais'
 import { BoutonIcone } from './ui/controles'
 
 const L = {
@@ -32,15 +33,23 @@ const SOURCES: { titre: string; liste: Source[] }[] = [
       { nom: 'RTL', url: 'https://www.rtl-longueuil.qc.ca/', usage: 'Bus de Longueuil', licence: ['Conditions des données ouvertes du RTL'] },
     ],
   },
+  // Seulement si le site est publié avec un relais : sans lui, aucune position réelle n'est montrée
+  ...(RELAIS ? [{
+    titre: 'Temps réel (GTFS temps réel et API i3)',
+    liste: [{ nom: 'STM', url: 'https://www.stm.info/fr/a-propos/developpeurs', usage: 'Positions, heures prévues, affluence et annulations des bus ; état du service du métro et des bus', licence: L.ccby }],
+  }] : []),
   { titre: 'Interface', liste: [{ nom: 'Inter', url: 'https://rsms.me/inter/', usage: 'Caractère typographique de Rasmus Andersson', licence: L.ofl }] },
 ]
 
 const ESTIME: ReactNode[] = [
-  'Les véhicules avancent selon les horaires planifiés. Ce ne sont pas des positions en temps réel.',
+  ...(RELAIS ? [
+    'Les bus de la STM sont à leur position réelle quand l\'heure est sur « Maintenant » et que la STM répond. Entre deux positions reçues, et au-delà de la dernière, leur avancée est estimée.',
+    'Tous les autres véhicules avancent selon les horaires planifiés : métro, REM, trains et bus des couronnes. Ce ne sont pas des positions en temps réel.',
+  ] : ['Les véhicules avancent selon les horaires planifiés. Ce ne sont pas des positions en temps réel.']),
   'Les arbres absents de l\'inventaire municipal sont détectés dans le relevé LiDAR : leur position et leur taille sont estimées, leur essence est inconnue.',
   'Les toits et les hauteurs sont reconstitués à partir du relevé LiDAR et des empreintes au sol. Des bâtiments récents peuvent manquer.',
   'Les monuments sont des approximations visuelles, pas des relevés.',
-  'Cette carte n\'est ni produite ni approuvée par les organismes cités.',
+  'Ce site est indépendant et n\'a rien d\'officiel : il n\'est ni produit, ni approuvé, ni vérifié par la STM ou les autres organismes cités.',
 ]
 
 const espace = (s: string) => s.replace(/ ([:;?!])/g, '\u00A0$1')

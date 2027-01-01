@@ -48,6 +48,7 @@ export function useHoraire() {
   const jour = useApp((s) => cleDe(s.clock.now))
   const modes = useApp((s) => s.transit.modes)
   const couronnes = useApp((s) => s.transit.suburbanBuses)
+  const direct = useApp((s) => s.direct.etat === 'direct')
   const [h, setH] = useState(trouver)
   // La couche peut finir de charger son horaire après `ready` : on regarde encore un moment
   useEffect(() => {
@@ -68,6 +69,8 @@ export function useHoraire() {
       if (du.length) lignes[m] = du
     }
     for (const m of Object.keys(couvert) as TransitMode[]) couvert[m] = h.covered?.(midi, m) ?? true
+    // Les bus de la STM en direct n'ont pas besoin d'un horaire publié : seuls ceux des couronnes peuvent être projetés
+    if (direct && !couronnes) couvert.bus = true
   }
   return {
     /** faux tant que l'horaire n'est pas chargé : les comptes n'ont alors pas de sens */
@@ -76,6 +79,6 @@ export function useHoraire() {
     couvert,
     nbBus: h ? h.lines.filter((l) => l.mode === 'bus' && (couronnes || !l.suburban)).length : 0,
     validite: h?.validity ?? [],
-    hors: FAMILLES.filter(([m]) => modes[m] && !couvert[m]).map(([, nom]) => nom),
+    hors: FAMILLES.filter(([m]) => modes[m] && !couvert[m]).map(([m, nom]) => (m === 'bus' && direct ? 'les bus des couronnes' : nom)),
   }
 }

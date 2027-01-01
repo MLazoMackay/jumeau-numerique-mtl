@@ -55,6 +55,25 @@ export interface VehicleFrame {
   speed: Float32Array
   /** opacité 0 à 1 : apparition au quai avant le départ, disparition après l'arrivée au terminus */
   fade: Float32Array
+  /** 0 : véhicule de l'horaire ; n > 0 : bus à sa position réelle, rang n - 1 dans LiveBuses (`trip` n'est alors qu'un numéro stable) */
+  bus: Uint16Array
+}
+
+/** Un parcours d'une ligne, avec l'horaire d'un départ précis si on le connaît (`trip` >= 0). Vues sur l'horaire, à ne pas modifier. */
+export interface Run {
+  /** même identifiant que VehicleFrame.trip, -1 si seul le parcours est connu */
+  trip: number
+  line: number
+  path: number
+  headsign: string
+  /** abscisse de chaque arrêt, m */
+  s: Float32Array
+  /** arrivée et départ à chaque arrêt, s depuis `start` ; vides si trip = -1 */
+  arr: Int32Array
+  dep: Int32Array
+  /** départ du trajet, ms epoch */
+  start: number
+  stop: (i: number) => string
 }
 export const MODES: TransitMode[] = ['metro', 'bus', 'rem', 'train']
 
@@ -97,10 +116,10 @@ export interface TimetableApi {
   readonly stations: Station[]
   /** périodes de validité par agence */
   readonly validity: Validity[]
-  /** met à jour et renvoie la même instance de VehicleFrame */
-  at(simTime: number, modes: Record<TransitMode, boolean>, suburban: boolean): VehicleFrame
-  /** véhicules en service par mode, y compris les modes masqués */
-  counts(simTime: number): Record<TransitMode, number>
+  /** met à jour et renvoie la même instance de VehicleFrame ; `stmBus` : opacité des bus de la STM, 0 quand leurs positions réelles les remplacent */
+  at(simTime: number, modes: Record<TransitMode, boolean>, suburban: boolean, stmBus?: number): VehicleFrame
+  /** véhicules en service par mode, y compris les modes masqués ; `stmBus` faux : sans les bus de la STM */
+  counts(simTime: number, stmBus?: boolean): Record<TransitMode, number>
   /** position (x, y, z) et cap (rad, 0 = nord, sens horaire) à l'abscisse s ; borne s aux extrémités */
   locate(path: number, s: number, out: { x: number; y: number; z: number; heading: number; pitch: number; level: number }): void
   path(i: number): Path
