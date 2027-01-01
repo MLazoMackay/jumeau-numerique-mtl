@@ -134,6 +134,7 @@ test.each([
   ['page HTML à la place des données', async () => new Response('<html>', { headers: { 'content-type': 'text/html' } }), 'La STM ne répond pas.'],
   ['réponse vide', async () => new Response(''), 'La STM ne répond pas.'],
   ['limite 429', async () => new Response('', { status: 429 }), 'La limite de requêtes de la STM est atteinte.'],
+  ['clé inconnue de la STM', async () => new Response('Invalid API Key', { status: 400 }), 'La STM refuse la clé du relais.'],
   ['clé refusée', async () => new Response(`clé ${CLE} inconnue`, { status: 403 }), 'La STM refuse la clé du relais.'],
 ])('%s : dernière bonne copie pendant 2 minutes, avec sa vraie heure, puis 503', async (_, echec, erreur) => {
   const bonne = stm.getMockImplementation()

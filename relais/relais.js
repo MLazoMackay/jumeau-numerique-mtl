@@ -108,7 +108,8 @@ export class Gardien {
       // Ne jamais montrer ni consigner l'erreur d'origine : elle peut citer l'en-tête, donc la clé
     }
     console.warn(`STM ${chemin} : ${statut || 'pas de réponse'}`)
-    copie.erreur = statut === 401 || statut === 403 ? 'La STM refuse la clé du relais.'
+    // La STM répond 400 « Invalid API Key » à une clé absente ou fausse (constaté le 1er janvier 2027)
+    copie.erreur = [400, 401, 403].includes(statut) ? 'La STM refuse la clé du relais.'
       : statut === 429 ? 'La limite de requêtes de la STM est atteinte.' : 'La STM ne répond pas.'
     if (statut === 429) copie.prochain = Math.max(copie.prochain, Date.now() + PAUSE_429)
     await this.#noter(chemin)

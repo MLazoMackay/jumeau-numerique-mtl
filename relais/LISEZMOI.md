@@ -47,7 +47,7 @@ Dans Cloudflare, Worker `jumeau-relais`, section des journaux (**Observability**
 
 | Ligne | Sens |
 |---|---|
-| `STM /bus : 401` ou `403` | clé refusée : la vérifier sur le portail de la STM, puis refaire l'étape 3 |
+| `STM /bus : 400`, `401` ou `403` | clé refusée : la vérifier sur le portail de la STM, puis refaire l'étape 3 |
 | `STM /bus : 429` | limite de la STM atteinte, souvent parce que la même clé sert ailleurs ; retour au plus tard le lendemain |
 | `STM /bus : 5..` ou `pas de réponse` | panne de la STM, rien à faire |
 
@@ -80,7 +80,7 @@ Au-delà, Cloudflare refuse jusqu'à minuit UTC (19 h ou 20 h à Montréal) et r
 
 ## Non vérifié
 
-- Aucun appel à la vraie STM : ni le format des réponses, ni la fréquence de leurs mises à jour.
+- Aucune réponse de la vraie STM avec une clé valide : ni le format, ni la fréquence des mises à jour. Sans clé valide, elle répond 400 « Invalid API Key ».
 - Aucune publication sur un vrai compte Cloudflare. Le programme a tourné dans son moteur local (workerd), contre une fausse STM.
 - Les menus viennent de recherches dans la documentation de Cloudflare et de GitHub, le 1er janvier 2027, sans les avoir ouverts : un libellé peut différer.
 
